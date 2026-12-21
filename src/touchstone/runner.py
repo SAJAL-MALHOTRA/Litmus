@@ -17,13 +17,16 @@ def evaluate(
 ) -> Run:
     traces: list[Trace] = []
     scores: list[Score] = []
+    ordered_scorers = sorted(
+        scorers, key=lambda scorer: bool(getattr(scorer, "is_judge", False))
+    )
     for target in targets:
         for case in cases:
             trace = target.generate(case)
             traces.append(trace)
             scores.extend(
                 scorer.score(case, trace)
-                for scorer in scorers
+                for scorer in ordered_scorers
                 if scorer.component in trace.components
             )
     return Run(
@@ -73,6 +76,7 @@ def write_sqlite(run: Run, path: Path) -> None:
                 component TEXT NOT NULL DEFAULT 'generation',
                 value REAL,
                 threshold REAL,
+                human_label REAL,
                 score_json TEXT NOT NULL
             );
         """)
@@ -83,6 +87,7 @@ def write_sqlite(run: Run, path: Path) -> None:
             ("component", "TEXT NOT NULL DEFAULT 'generation'"),
             ("value", "REAL"),
             ("threshold", "REAL"),
+            ("human_label", "REAL"),
         ):
             if column not in score_columns:
                 connection.execute(f"ALTER TABLE scores ADD COLUMN {column} {definition}")
@@ -106,13 +111,13 @@ def write_sqlite(run: Run, path: Path) -> None:
         connection.executemany(
             """INSERT INTO scores
                (id, run_id, trace_id, case_id, target, scorer, passed,
-                component, value, threshold, score_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                component, value, threshold, human_label, score_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             [
                 (
                     score.id, run.id, score.trace_id, score.case_id,
                     score.target, score.scorer, int(score.passed), score.component,
-                    score.value, score.threshold, score.model_dump_json(),
+                    score.value, score.threshold, score.human_label, score.model_dump_json(),
                 )
                 for score in run.scores
             ],

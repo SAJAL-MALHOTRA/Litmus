@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from touchstone.component_targets import build_target
 from touchstone.dataset import load_dataset
+from touchstone.judges import JudgeConfig, LlmJudgeScorer
 from touchstone.report import write_report
 from touchstone.runner import evaluate, write_jsonl, write_sqlite
 from touchstone.scorers import build_scorer
@@ -27,8 +28,12 @@ def _parser() -> argparse.ArgumentParser:
         "--scorers", required=True,
         help=(
             "comma-separated scorer names: exact,contains,regex,recall@k,precision@k,"
-            "mrr,task-success,tool-validity,step-efficiency,loop-detection"
+            "mrr,task-success,tool-validity,step-efficiency,loop-detection,llm-judge"
         ),
+    )
+    run_parser.add_argument(
+        "--judge-config", type=Path,
+        help="JSON config for the OpenAI-compatible LLM judge endpoint",
     )
     run_parser.add_argument("--out", required=True, type=Path, help="Markdown report path")
     return parser
@@ -50,7 +55,27 @@ def main(argv: list[str] | None = None) -> int:
         scorer_names = [name.strip() for name in args.scorers.split(",") if name.strip()]
         if not scorer_names:
             raise ValueError("provide at least one scorer")
-        scorers = [build_scorer(name) for name in dict.fromkeys(scorer_names)]
+        scorer_names = list(dict.fromkeys(scorer_names))
+        uses_judge = "llm-judge" in scorer_names
+        if uses_judge and not args.judge_config:
+            raise ValueError("--judge-config is required when using llm-judge")
+        if args.judge_config and not uses_judge:
+            raise ValueError("--judge-config requires llm-judge in --scorers")
+        judge_config = (
+            JudgeConfig.model_validate_json(
+                args.judge_config.read_text(encoding="utf-8")
+            )
+            if args.judge_config
+            else None
+        )
+        scorers = []
+        for name in scorer_names:
+            if name == "llm-judge":
+                if judge_config is None:
+                    raise ValueError("--judge-config is required when using llm-judge")
+                scorers.append(LlmJudgeScorer(judge_config))
+            else:
+                scorers.append(build_scorer(name))
         run = evaluate(cases, target_configs, scorers, str(args.dataset))
 
         report_path = args.out

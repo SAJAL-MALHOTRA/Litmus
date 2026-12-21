@@ -2,6 +2,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
+from touchstone.calibration import judge_calibration
 from touchstone.models import Run, Score
 
 
@@ -65,6 +66,19 @@ def render_markdown(run: Run) -> str:
             f"| {_cell(trace.target)} | {_cell(trace.case_id)} | {trace.target_kind} "
             f"| {_cell(documents)} | {_cell(tools)} | {_cell(state)} |"
         )
+    calibration = judge_calibration(run.scores)
+    if calibration:
+        lines.extend(["", "## Judge calibration", ""])
+        lines.extend([
+            "| Target | Human-labeled cases | MAE | Mean bias | Brier score |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ])
+        for metrics in calibration:
+            lines.append(
+                f"| {_cell(metrics.target)} | {metrics.samples} "
+                f"| {metrics.mean_absolute_error:.3f} | {metrics.mean_bias:.3f} "
+                f"| {metrics.brier_score:.3f} |"
+            )
     lines.append("")
     return "\n".join(lines)
 

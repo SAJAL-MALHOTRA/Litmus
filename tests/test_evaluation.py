@@ -6,7 +6,7 @@ from pathlib import Path
 
 from touchstone.cli import main
 from touchstone.dataset import load_dataset
-from touchstone.models import Case, Run, Trace
+from touchstone.models import Case, Run, Score, Trace
 from touchstone.report import render_markdown
 from touchstone.runner import evaluate, write_jsonl, write_sqlite
 from touchstone.scorers import ContainsScorer, ExactScorer, RegexScorer
@@ -123,6 +123,51 @@ def test_sqlite_adds_component_columns_to_v01_results(tmp_path):
             "SELECT component, value, threshold FROM scores"
         ).fetchone()
     assert result == ("generation", None, None)
+
+
+def test_deterministic_scorers_execute_before_judges():
+    events = []
+    case = Case(id="one", prompt="p", expected="yes")
+
+    class Target:
+        name = "model"
+
+        def generate(self, case):
+            return Trace(
+                case_id=case.id,
+                target=self.name,
+                prompt=case.prompt,
+                output="yes",
+                duration_ms=1,
+            )
+
+    class Recorder:
+        component = "generation"
+
+        def __init__(self, name, is_judge=False):
+            self.name = name
+            self.is_judge = is_judge
+
+        def score(self, case, trace):
+            events.append(self.name)
+            return Score(
+                trace_id=trace.id,
+                case_id=case.id,
+                target=trace.target,
+                scorer=self.name,
+                passed=True,
+                expected=case.expected,
+                actual=trace.output or "",
+                details="recorded",
+            )
+
+    evaluate(
+        [case],
+        [Target()],
+        [Recorder("llm-judge", is_judge=True), Recorder("exact")],
+        "one.jsonl",
+    )
+    assert events == ["exact", "llm-judge"]
 
 
 def test_cli_runs_fifty_cases_against_two_http_targets(tmp_path):

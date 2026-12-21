@@ -80,6 +80,33 @@ Scorers are applied only to traces that contain their component. Generation scor
 
 The component integration tests use deterministic local HTTP fixtures; no live retrieval service, agent framework, or model credentials are required by the test suite. These generic endpoints are integration contracts, not provider-specific adapters.
 
+## v0.3 LLM judge and calibration
+
+The optional `llm-judge` scorer uses an OpenAI-compatible chat-completions endpoint. Add a judge config and include the scorer:
+
+```json
+{
+  "base_url": "https://api.example.test/v1",
+  "model": "judge-model",
+  "api_key_env": "JUDGE_API_KEY",
+  "component": "generation",
+  "pass_threshold": 0.7,
+  "rubric": "Assess factual correctness and whether the answer follows the requested format."
+}
+```
+
+```shell
+touchstone run --dataset cases.jsonl --target model.json \
+  --scorers exact,contains,llm-judge \
+  --judge-config judge.json --out results/judged.md
+```
+
+Deterministic code scorers run before `llm-judge` even if the command lists the judge first. Judge responses must contain JSON with a numeric `score` from 0 to 1 and a non-empty `rationale`; malformed responses become failed scores. A case may override the pass threshold with `metadata.score_thresholds["llm-judge"]` or the rubric with `metadata.judge_rubric`. For agent judging, supply `metadata.expected_outcome` and/or `metadata.expected_state`; the configured component selects generation, retrieval, or agent evidence. The judge receives the prompt, expected result, output, and component artifacts as appropriate, but not the human calibration label.
+
+Add `metadata.human_judge_score` in the range 0–1 to labeled cases. The report then includes per-target human agreement summaries: mean absolute error, mean signed bias (positive means the judge scores higher than the human), and mean squared error (Brier-style score). This is descriptive calibration against supplied labels; it does not fit or change the judge. Judge requests send case content and trace artifacts to the configured endpoint, so only use an endpoint approved for that data. Tests use a deterministic local judge fixture and require no live credentials. Replay/cache, scorer plugins, and MCP/A2A adapters remain deferred.
+
 ## v0.1 scope
+
+This section describes the original v0.1 release; the v0.2 and v0.3 sections above document its later extensions.
 
 Includes Pydantic contracts for cases, target configuration, traces, scores, and runs; JSONL datasets; a raw HTTP target; exact, substring, and regular-expression code scorers; and a CLI Markdown report with durable JSONL/SQLite results. It does not include retrieval or agent targets, model-graded judges, replay/cache, scorer plugins, or provider adapters.

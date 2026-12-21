@@ -28,8 +28,24 @@ def local_pipeline_server():
                     ],
                 }
             elif self.path == "/v1/chat/completions":
-                assert "[doc-1] The answer is 42." in body["messages"][0]["content"]
+                prompt = body["messages"][0]["content"]
+                if "Retrieved documents:" in prompt:
+                    assert "[doc-1] The answer is 42." in prompt
                 response = {"choices": [{"message": {"content": "42"}}]}
+            elif self.path == "/judge/v1/chat/completions":
+                assert body["temperature"] == 0
+                user_content = json.loads(body["messages"][1]["content"])
+                assert "human_judge_score" not in user_content["evidence"]
+                response = {
+                    "choices": [{
+                        "message": {
+                            "content": json.dumps({
+                                "score": 0.8,
+                                "rationale": "The answer matches the expected result.",
+                            }),
+                        },
+                    }],
+                }
             elif self.path == "/agent":
                 response = {
                     "output": "done",
@@ -320,3 +336,80 @@ def test_agent_scorers_fail_invalid_tools_and_excess_steps():
     assert TaskSuccessScorer().score(case, trace).passed
     assert not ToolCallValidityScorer().score(case, trace).passed
     assert not StepEfficiencyScorer().score(case, trace).passed
+
+
+def test_llm_judge_and_calibration_run_after_deterministic_scorers(tmp_path):
+    with local_pipeline_server() as base_url:
+        dataset = tmp_path / "judged.jsonl"
+        dataset.write_text(
+            "".join(
+                json.dumps({
+                    "id": f"judge-case-{index}",
+                    "prompt": "What is the answer?",
+                    "expected": "42",
+                    "metadata": {"human_judge_score": human_score},
+                }) + "\n"
+                for index, human_score in enumerate((0.75, 0.9), start=1)
+            ),
+            encoding="utf-8",
+        )
+        target = tmp_path / "model-target.json"
+        _write_json(target, {
+            "name": "local-model",
+            "base_url": f"{base_url}/v1",
+            "model": "fixture",
+        })
+        judge_config = tmp_path / "judge.json"
+        _write_json(judge_config, {
+            "base_url": f"{base_url}/judge/v1",
+            "model": "judge-fixture",
+            "pass_threshold": 0.7,
+            "rubric": "Score correctness.",
+        })
+        report_path = tmp_path / "judged-report.md"
+        assert main([
+            "run", "--dataset", str(dataset), "--target", str(target),
+            "--scorers", "llm-judge,exact",
+            "--judge-config", str(judge_config),
+            "--out", str(report_path),
+        ]) == 0
+
+        records = [
+            json.loads(line)
+            for line in report_path.with_suffix(".jsonl").read_text(
+                encoding="utf-8"
+            ).splitlines()
+        ]
+        scores = [record for record in records if record["type"] == "score"]
+        assert [score["scorer"] for score in scores] == [
+            "exact", "llm-judge", "exact", "llm-judge",
+        ]
+        judge_scores = [score for score in scores if score["scorer"] == "llm-judge"]
+        assert all(score["passed"] for score in judge_scores)
+        assert [score["human_label"] for score in judge_scores] == [0.75, 0.9]
+        report = report_path.read_text(encoding="utf-8")
+        assert "| local-model | 2 | 0.075 | -0.025 | 0.006 |" in report
+        with sqlite3.connect(report_path.with_suffix(".sqlite3")) as connection:
+            labels = connection.execute(
+                "SELECT value, human_label FROM scores "
+                "WHERE scorer = 'llm-judge' ORDER BY case_id"
+            ).fetchall()
+        assert labels == [(0.8, 0.75), (0.8, 0.9)]
+
+
+def test_llm_judge_requires_its_config(tmp_path):
+    dataset = tmp_path / "case.jsonl"
+    dataset.write_text(
+        json.dumps({"id": "one", "prompt": "p", "expected": "yes"}) + "\n",
+        encoding="utf-8",
+    )
+    target = tmp_path / "target.json"
+    _write_json(target, {
+        "name": "model",
+        "base_url": "http://127.0.0.1:8000/v1",
+        "model": "fixture",
+    })
+    assert main([
+        "run", "--dataset", str(dataset), "--target", str(target),
+        "--scorers", "llm-judge", "--out", str(tmp_path / "out.md"),
+    ]) == 2

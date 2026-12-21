@@ -78,6 +78,7 @@ class Score(Contract):
     component: str = "generation"
     value: float | None = None
     threshold: float | None = None
+    human_label: float | None = Field(default=None, ge=0, le=1)
 
 
 class Run(Contract):
