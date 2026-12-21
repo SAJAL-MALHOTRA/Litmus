@@ -1,6 +1,6 @@
 # Touchstone
 
-Touchstone is a small, trace-first model evaluation runner. The v0.1 runner reads JSONL cases, sends each prompt to one or more OpenAI-compatible chat-completions endpoints, applies deterministic code scorers, and writes a Markdown report plus JSONL and SQLite results.
+Touchstone is a small, trace-first model evaluation runner. It reads JSONL cases, captures target traces, applies deterministic component-aware code scorers, and writes a Markdown report plus JSONL and SQLite results.
 
 ## Install
 
@@ -44,7 +44,41 @@ touchstone run --dataset examples/cases.jsonl \
 
 `examples/cases.jsonl` contains 50 simple synthetic cases for a pipeline smoke test, not a model-quality benchmark. Replace it with your own evaluation dataset for meaningful results.
 
-The command writes `report.md`, `report.jsonl` (trace and score records), and `report.sqlite3` (runs, traces, and scores tables). It exits with status 1 when any score fails and status 2 for invalid input or an output error, making it usable as a CI gate while preserving results. Target-level request/response failures are captured as failed traces and scored failures so the remaining cases continue. The raw target expects an OpenAI-compatible `POST {base_url}/chat/completions` endpoint returning `choices[0].message.content`; provider-specific adapters and protocols are outside v0.1. Calls run sequentially, with one request per case per target.
+The command writes `report.md`, `report.jsonl` (trace and score records), and `report.sqlite3` (runs, traces, and scores tables). It exits with status 1 when a score fails or a target errors, and status 2 for invalid input, output errors, or when no selected scorer matches any target component. Target-level request/response failures are captured as failed traces so remaining cases continue. The raw target expects an OpenAI-compatible `POST {base_url}/chat/completions` endpoint returning `choices[0].message.content`; provider-specific adapters and protocols are outside v0.1. Calls run sequentially, with one request per case per target.
+
+## v0.2 retrieval and agent targets
+
+The v0.2 HTTP contracts let a retrieval service or agent expose its own pipeline without binding Touchstone to a provider SDK. RAG targets compose a retrieval endpoint with the existing raw model target. Retrieval requests are `POST` JSON `{ "query": "...", "top_k": 5 }` and return `{ "documents": [{ "id": "...", "content": "...", "score": 0.9 }] }`. Agent requests are `POST` JSON with `case_id`, `prompt`, and `initial_state`; responses contain `output`, optional `steps` (tool name, arguments, result, status, duration), and optional `final_state`. API keys are read from the configured environment variable, never stored in target JSON.
+
+Examples of the target config shapes:
+
+```json
+{"kind":"retrieval","name":"search","endpoint":"http://localhost:8001/retrieve","top_k":5}
+```
+
+```json
+{
+  "kind": "rag",
+  "name": "local-rag",
+  "retrieval": {"endpoint":"http://localhost:8001/retrieve","top_k":5},
+  "generation": {
+    "name":"model",
+    "base_url":"https://api.example.test/v1",
+    "model":"model-name",
+    "api_key_env":"MODEL_API_KEY"
+  }
+}
+```
+
+```json
+{"kind":"agent","name":"support-agent","endpoint":"http://localhost:8002/run"}
+```
+
+Traces retain retrieved document IDs, text, rank scores and metadata; RAG request prompts; agent tool calls/results and final environment state; and per-component durations. These artifacts are included in JSONL and SQLite records. The Markdown report shows component-scoped scores and a trace-artifact summary.
+
+Scorers are applied only to traces that contain their component. Generation scorers are `exact`, `contains`, and `regex`; retrieval scorers are `recall@k`, `precision@k`, and `mrr`; agent scorers are `task-success`, `tool-validity`, `step-efficiency`, and `loop-detection`. Dataset `metadata` supplies `relevant_document_ids` for retrieval, optional per-scorer `score_thresholds`, and `expected_outcome` and/or `expected_state` for task success. Agent validation uses `valid_tools` and `max_steps`; loop detection defaults to flagging three identical tool-and-argument calls and can be tuned with `loop_threshold`. Retrieval metrics store their numeric value; without a configured threshold, a successfully computed metric is recorded but does not fail the run.
+
+The component integration tests use deterministic local HTTP fixtures; no live retrieval service, agent framework, or model credentials are required by the test suite. These generic endpoints are integration contracts, not provider-specific adapters.
 
 ## v0.1 scope
 

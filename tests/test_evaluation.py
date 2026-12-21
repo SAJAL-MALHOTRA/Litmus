@@ -6,7 +6,7 @@ from pathlib import Path
 
 from touchstone.cli import main
 from touchstone.dataset import load_dataset
-from touchstone.models import Case, Trace
+from touchstone.models import Case, Run, Trace
 from touchstone.report import render_markdown
 from touchstone.runner import evaluate, write_jsonl, write_sqlite
 from touchstone.scorers import ContainsScorer, ExactScorer, RegexScorer
@@ -64,7 +64,7 @@ def test_fifty_cases_against_two_targets_and_persist_results(tmp_path):
     assert sum(score.passed for score in run.scores if score.target == "model-b") == 100
     report = render_markdown(run)
     assert "model-a" in report and "model-b" in report
-    assert "| model-a | exact | 50 | 50 | 100.0% |" in report
+    assert "| model-a | generation | exact | 50 | 50 | 100.0% | - |" in report
 
     jsonl_path = tmp_path / "results.jsonl"
     sqlite_path = tmp_path / "results.sqlite3"
@@ -85,6 +85,44 @@ def test_target_errors_are_scored_as_failures():
     score = ContainsScorer().score(case, trace)
     assert score.passed is False
     assert score.details == "target error: HTTP 503: unavailable"
+
+
+def test_sqlite_adds_component_columns_to_v01_results(tmp_path):
+    database = tmp_path / "existing.sqlite3"
+    with sqlite3.connect(database) as connection:
+        connection.execute("""
+            CREATE TABLE scores (
+                id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL,
+                trace_id TEXT NOT NULL,
+                case_id TEXT NOT NULL,
+                target TEXT NOT NULL,
+                scorer TEXT NOT NULL,
+                passed INTEGER NOT NULL,
+                score_json TEXT NOT NULL
+            )
+        """)
+
+    case = Case(id="one", prompt="p", expected="yes")
+    trace = Trace(
+        case_id=case.id,
+        target="model",
+        prompt=case.prompt,
+        output="yes",
+        duration_ms=1,
+    )
+    run = Run(
+        dataset="one.jsonl",
+        targets=["model"],
+        traces=[trace],
+        scores=[ExactScorer().score(case, trace)],
+    )
+    write_sqlite(run, database)
+    with sqlite3.connect(database) as connection:
+        result = connection.execute(
+            "SELECT component, value, threshold FROM scores"
+        ).fetchone()
+    assert result == ("generation", None, None)
 
 
 def test_cli_runs_fifty_cases_against_two_http_targets(tmp_path):

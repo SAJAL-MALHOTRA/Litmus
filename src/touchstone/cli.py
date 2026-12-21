@@ -7,12 +7,11 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from touchstone.component_targets import build_target
 from touchstone.dataset import load_dataset
-from touchstone.models import TargetConfig
 from touchstone.report import write_report
 from touchstone.runner import evaluate, write_jsonl, write_sqlite
-from touchstone.scorers import SCORERS
-from touchstone.targets import RawModelTarget
+from touchstone.scorers import build_scorer
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -26,7 +25,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     run_parser.add_argument(
         "--scorers", required=True,
-        help="comma-separated scorer names: exact,contains,regex",
+        help=(
+            "comma-separated scorer names: exact,contains,regex,recall@k,precision@k,"
+            "mrr,task-success,tool-validity,step-efficiency,loop-detection"
+        ),
     )
     run_parser.add_argument("--out", required=True, type=Path, help="Markdown report path")
     return parser
@@ -36,22 +38,20 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         cases = load_dataset(args.dataset)
-        target_configs = [
-            TargetConfig.model_validate(json.loads(path.read_text(encoding="utf-8")))
-            for path in args.target
-        ]
-        names = [config.name for config in target_configs]
+        target_configs = []
+        for path in args.target:
+            config_data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(config_data, dict):
+                raise ValueError(f"{path}: target config must be a JSON object")
+            target_configs.append(build_target(config_data))
+        names = [target.name for target in target_configs]
         if len(set(names)) != len(names):
             raise ValueError("target names must be unique")
         scorer_names = [name.strip() for name in args.scorers.split(",") if name.strip()]
         if not scorer_names:
             raise ValueError("provide at least one scorer")
-        unknown = sorted(set(scorer_names) - SCORERS.keys())
-        if unknown:
-            raise ValueError(f"unknown scorer(s): {', '.join(unknown)}")
-        scorers = [SCORERS[name]() for name in dict.fromkeys(scorer_names)]
-        targets = [RawModelTarget(config) for config in target_configs]
-        run = evaluate(cases, targets, scorers, str(args.dataset))
+        scorers = [build_scorer(name) for name in dict.fromkeys(scorer_names)]
+        run = evaluate(cases, target_configs, scorers, str(args.dataset))
 
         report_path = args.out
         write_report(run, report_path)
@@ -64,6 +64,14 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Report: {report_path}")
     print(f"Traces and scores: {report_path.with_suffix('.jsonl')}")
     print(f"SQLite results: {report_path.with_suffix('.sqlite3')}")
+    if any(trace.error for trace in run.traces):
+        return 1
+    if not run.scores:
+        print(
+            "touchstone: no selected scorer matches any target component",
+            file=sys.stderr,
+        )
+        return 2
     return 1 if any(not score.passed for score in run.scores) else 0
 
 
