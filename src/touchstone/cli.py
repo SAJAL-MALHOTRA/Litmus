@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from touchstone.dataset import load_dataset
+from touchstone.models import TargetConfig
+from touchstone.report import write_report
+from touchstone.runner import evaluate, write_jsonl, write_sqlite
+from touchstone.scorers import SCORERS
+from touchstone.targets import RawModelTarget
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="touchstone")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    run_parser = subparsers.add_parser("run", help="evaluate a JSONL dataset")
+    run_parser.add_argument("--dataset", required=True, type=Path)
+    run_parser.add_argument(
+        "--target", required=True, action="append", type=Path,
+        help="target JSON config; repeat to evaluate multiple models",
+    )
+    run_parser.add_argument(
+        "--scorers", required=True,
+        help="comma-separated scorer names: exact,contains,regex",
+    )
+    run_parser.add_argument("--out", required=True, type=Path, help="Markdown report path")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        cases = load_dataset(args.dataset)
+        target_configs = [
+            TargetConfig.model_validate(json.loads(path.read_text(encoding="utf-8")))
+            for path in args.target
+        ]
+        names = [config.name for config in target_configs]
+        if len(set(names)) != len(names):
+            raise ValueError("target names must be unique")
+        scorer_names = [name.strip() for name in args.scorers.split(",") if name.strip()]
+        if not scorer_names:
+            raise ValueError("provide at least one scorer")
+        unknown = sorted(set(scorer_names) - SCORERS.keys())
+        if unknown:
+            raise ValueError(f"unknown scorer(s): {', '.join(unknown)}")
+        scorers = [SCORERS[name]() for name in dict.fromkeys(scorer_names)]
+        targets = [RawModelTarget(config) for config in target_configs]
+        run = evaluate(cases, targets, scorers, str(args.dataset))
+
+        report_path = args.out
+        write_report(run, report_path)
+        write_jsonl(run, report_path.with_suffix(".jsonl"))
+        write_sqlite(run, report_path.with_suffix(".sqlite3"))
+    except (OSError, ValueError, json.JSONDecodeError, ValidationError) as exc:
+        print(f"touchstone: {exc}", file=sys.stderr)
+        return 2
+
+    print(f"Report: {report_path}")
+    print(f"Traces and scores: {report_path.with_suffix('.jsonl')}")
+    print(f"SQLite results: {report_path.with_suffix('.sqlite3')}")
+    return 1 if any(not score.passed for score in run.scores) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
