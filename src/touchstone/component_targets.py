@@ -12,6 +12,12 @@ from urllib.request import Request, urlopen
 from pydantic import Field, HttpUrl, ValidationError
 
 from touchstone.models import AgentStep, Case, Contract, RetrievedDocument, TargetConfig, Trace
+from touchstone.protocol_targets import (
+    A2ATarget,
+    A2ATargetConfig,
+    McpTargetConfig,
+    McpToolTarget,
+)
 from touchstone.targets import RawModelTarget, Target
 
 
@@ -281,4 +287,8 @@ def build_target(config_data: dict[str, Any]) -> Target:
         return RagTarget(RagTargetConfig.model_validate(config_data))
     if kind == "agent":
         return HttpAgentTarget(HttpAgentConfig.model_validate(config_data))
+    if kind == "mcp":
+        return McpToolTarget(McpTargetConfig.model_validate(config_data))
+    if kind == "a2a":
+        return A2ATarget(A2ATargetConfig.model_validate(config_data))
     raise ValueError(f"unknown target kind {kind!r}")

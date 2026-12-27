@@ -4,6 +4,7 @@ import json
 import math
 import re
 from collections import Counter
+from importlib.metadata import entry_points
 from typing import Any, Protocol
 
 from touchstone.models import Case, Score, Trace
@@ -352,4 +353,26 @@ def build_scorer(name: str) -> Scorer:
     if match:
         k = int(match.group(2))
         return RecallAtKScorer(k) if match.group(1) == "recall" else PrecisionAtKScorer(k)
+    for entry_point in _scorer_entry_points():
+        if entry_point.name != name:
+            continue
+        loaded = entry_point.load()
+        scorer = loaded() if callable(loaded) else loaded
+        if (
+            getattr(scorer, "name", None) != name
+            or not isinstance(getattr(scorer, "component", None), str)
+            or not scorer.component
+            or not callable(getattr(scorer, "score", None))
+        ):
+            raise ValueError(
+                f"scorer plugin {name!r} must provide a matching name, component, and score method"
+            )
+        return scorer
     raise ValueError(f"unknown scorer {name!r}")
+
+
+def _scorer_entry_points():
+    discovered = entry_points()
+    if hasattr(discovered, "select"):
+        return discovered.select(group="touchstone.scorers")
+    return discovered.get("touchstone.scorers", [])

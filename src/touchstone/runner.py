@@ -3,10 +3,17 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
+from uuid import uuid4
+
+from pydantic import ValidationError
 
 from touchstone.models import Case, Run, Score, Trace
 from touchstone.scorers import Scorer
 from touchstone.targets import Target
+
+
+def _ordered_scorers(scorers: list[Scorer]) -> list[Scorer]:
+    return sorted(scorers, key=lambda scorer: bool(getattr(scorer, "is_judge", False)))
 
 
 def evaluate(
@@ -17,9 +24,7 @@ def evaluate(
 ) -> Run:
     traces: list[Trace] = []
     scores: list[Score] = []
-    ordered_scorers = sorted(
-        scorers, key=lambda scorer: bool(getattr(scorer, "is_judge", False))
-    )
+    ordered_scorers = _ordered_scorers(scorers)
     for target in targets:
         for case in cases:
             trace = target.generate(case)
@@ -33,6 +38,84 @@ def evaluate(
         dataset=dataset,
         targets=[target.name for target in targets],
         traces=traces,
+        scores=scores,
+    )
+
+
+def load_traces(path: Path) -> list[Trace]:
+    traces: list[Trace] = []
+    seen: set[tuple[str, str]] = set()
+    with path.open(encoding="utf-8") as input_file:
+        for line_number, line in enumerate(input_file, start=1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    raise ValueError("record must be a JSON object")
+                record_type = record.pop("type", None)
+                if record_type == "score":
+                    continue
+                if record_type != "trace":
+                    raise ValueError("record type must be 'trace' or 'score'")
+                trace = Trace.model_validate(record)
+            except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+                raise ValueError(f"{path}:{line_number}: invalid result record: {exc}") from exc
+            key = (trace.target, trace.case_id)
+            if key in seen:
+                raise ValueError(
+                    f"{path}:{line_number}: duplicate trace for target "
+                    f"{trace.target!r} and case {trace.case_id!r}"
+                )
+            seen.add(key)
+            traces.append(trace)
+    if not traces:
+        raise ValueError(f"{path}: results contain no traces")
+    return traces
+
+
+def replay(
+    cases: list[Case],
+    traces: list[Trace],
+    scorers: list[Scorer],
+    dataset: str,
+) -> Run:
+    case_ids = [case.id for case in cases]
+    target_names = list(dict.fromkeys(trace.target for trace in traces))
+    by_key = {(trace.target, trace.case_id): trace for trace in traces}
+    expected_keys = {
+        (target, case_id) for target in target_names for case_id in case_ids
+    }
+    unexpected = set(by_key) - expected_keys
+    missing = expected_keys - set(by_key)
+    if unexpected:
+        target, case_id = sorted(unexpected)[0]
+        raise ValueError(
+            f"trace for target {target!r} references case {case_id!r} "
+            "which is not in the dataset"
+        )
+    if missing:
+        target, case_id = sorted(missing)[0]
+        raise ValueError(
+            f"missing trace for target {target!r} and dataset case {case_id!r}"
+        )
+
+    ordered_scorers = _ordered_scorers(scorers)
+    replayed_traces: list[Trace] = []
+    scores: list[Score] = []
+    for target in target_names:
+        for case in cases:
+            trace = by_key[(target, case.id)].model_copy(update={"id": str(uuid4())})
+            replayed_traces.append(trace)
+            scores.extend(
+                scorer.score(case, trace)
+                for scorer in ordered_scorers
+                if scorer.component in trace.components
+            )
+    return Run(
+        dataset=dataset,
+        targets=target_names,
+        traces=replayed_traces,
         scores=scores,
     )
 

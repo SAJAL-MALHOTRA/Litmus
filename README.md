@@ -103,10 +103,57 @@ touchstone run --dataset cases.jsonl --target model.json \
 
 Deterministic code scorers run before `llm-judge` even if the command lists the judge first. Judge responses must contain JSON with a numeric `score` from 0 to 1 and a non-empty `rationale`; malformed responses become failed scores. A case may override the pass threshold with `metadata.score_thresholds["llm-judge"]` or the rubric with `metadata.judge_rubric`. For agent judging, supply `metadata.expected_outcome` and/or `metadata.expected_state`; the configured component selects generation, retrieval, or agent evidence. The judge receives the prompt, expected result, output, and component artifacts as appropriate, but not the human calibration label.
 
-Add `metadata.human_judge_score` in the range 0–1 to labeled cases. The report then includes per-target human agreement summaries: mean absolute error, mean signed bias (positive means the judge scores higher than the human), and mean squared error (Brier-style score). This is descriptive calibration against supplied labels; it does not fit or change the judge. Judge requests send case content and trace artifacts to the configured endpoint, so only use an endpoint approved for that data. Tests use a deterministic local judge fixture and require no live credentials. Replay/cache, scorer plugins, and MCP/A2A adapters remain deferred.
+Add `metadata.human_judge_score` in the range 0–1 to labeled cases. The report then includes per-target human agreement summaries: mean absolute error, mean signed bias (positive means the judge scores higher than the human), and mean squared error (Brier-style score). This is descriptive calibration against supplied labels; it does not fit or change the judge. Judge requests send case content and trace artifacts to the configured endpoint, so only use an endpoint approved for that data. Tests use a deterministic local judge fixture and require no live credentials. Replay/cache, scorer plugins, and MCP/A2A targets are documented in the v0.4 section.
+
+## v0.4 cache, replay, plugins, and protocol targets
+
+Add `--cache path/to/cache.sqlite3` to `touchstone run` to reuse successful traces. Cache keys include the complete case and target configuration; target errors are not cached. Cache hits are marked in JSONL and counted in the report. To invalidate cached results, use a different cache path or remove the cache file.
+
+Replay recorded target traces against a dataset without calling the target again:
+
+```shell
+touchstone replay --dataset cases.jsonl --traces results/run.jsonl \
+  --scorers exact,contains --out results/replayed.md
+```
+
+Replay checks that the traces cover every dataset case for each recorded target, then generates new score and trace IDs for the replayed run. `llm-judge` is intentionally unavailable because it requires a remote judge request. Third-party scorers may perform their own I/O; use only trusted plugins when offline behavior is required.
+
+External scorers are discovered from the `touchstone.scorers` Python entry-point group. An entry point must be named after the scorer and load a zero-argument class/factory returning an object with a matching `name`, a `component` string, and a `score(case, trace)` method. For example:
+
+```toml
+[project.entry-points."touchstone.scorers"]
+my-rule = "my_package.scorers:MyRuleScorer"
+```
+
+Two minimal protocol targets are available:
+
+```json
+{
+  "kind": "mcp",
+  "name": "mcp-lookup",
+  "endpoint": "http://localhost:8003/mcp",
+  "tool_name": "lookup",
+  "prompt_argument": "query",
+  "arguments": {"collection": "support"}
+}
+```
+
+The MCP target initializes a Streamable HTTP session and calls the configured tool with the case prompt added under `prompt_argument`. It accepts JSON or a single SSE JSON-RPC response and records the tool result as an agent step. This is a focused tools/call adapter, not a complete MCP client: it does not support stream resumption, server-initiated requests, or resources/prompts.
+
+```json
+{
+  "kind": "a2a",
+  "name": "remote-agent",
+  "endpoint": "http://localhost:8004"
+}
+```
+
+The A2A target sends a blocking text `message/send` over JSON-RPC and captures text from a completed task or returned message. The endpoint should be the JSON-RPC transport URL declared by the remote agent. Agent-card discovery, streaming, task polling, and non-text parts are not implemented. Both targets accept the standard `api_key_env`, `timeout_seconds`, and `headers` options; credentials belong in environment variables, not config files.
+
+The protocol tests use local deterministic fixtures. No live MCP/A2A services, model endpoints, or credentials are required. The MCP request flow follows the [2025-11-25 Streamable HTTP and tools specifications](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) and the A2A target uses the [v0.3 JSON-RPC message/send contract](https://a2a-protocol.org/v0.3.0/specification/).
 
 ## v0.1 scope
 
-This section describes the original v0.1 release; the v0.2 and v0.3 sections above document its later extensions.
+This section describes the original v0.1 release; later sections document its extensions.
 
-Includes Pydantic contracts for cases, target configuration, traces, scores, and runs; JSONL datasets; a raw HTTP target; exact, substring, and regular-expression code scorers; and a CLI Markdown report with durable JSONL/SQLite results. It does not include retrieval or agent targets, model-graded judges, replay/cache, scorer plugins, or provider adapters.
+Includes Pydantic contracts for cases, target configuration, traces, scores, and runs; JSONL datasets; a raw HTTP target; exact, substring, and regular-expression code scorers; and a CLI Markdown report with durable JSONL/SQLite results.

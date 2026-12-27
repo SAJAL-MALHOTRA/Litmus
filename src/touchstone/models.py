@@ -63,6 +63,7 @@ class Trace(Contract):
     agent_steps: list[AgentStep] = Field(default_factory=list)
     final_state: dict[str, Any] = Field(default_factory=dict)
     component_durations_ms: dict[str, float] = Field(default_factory=dict)
+    cached: bool = False
 
 
 class Score(Contract):

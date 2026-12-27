@@ -20,6 +20,7 @@ def render_markdown(run: Run) -> str:
         f"- Created: {run.created_at.isoformat()}",
         f"- Cases: {len({trace.case_id for trace in run.traces})}",
         f"- Targets: {', '.join(run.targets)}",
+        f"- Cached traces: {sum(trace.cached for trace in run.traces)}",
         "",
         "## Summary",
         "",
