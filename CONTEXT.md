@@ -16,6 +16,7 @@ Use this matrix when configuring your CI scope allowlist (see [docs/ADOPTION.md]
 | `echo` target (`kind: "echo"`) | **Stable Core** | Offline smoke / CI self-test | Zero-network deterministic target for pipeline validation. |
 | `raw` OpenAI-compatible target (`kind: "raw"`) | **Stable Core** | Blocking-eligible | Sequential or bounded-thread (`--concurrency`), captures `usage` tokens. |
 | `retrieval`, `rag`, `agent` HTTP contracts | **Stable Core** | Blocking-eligible | Generic JSON HTTP contracts; no provider SDK lock-in. |
+| `command` subprocess target (`kind: "command"`) | **Advisory** | Advisory / Pilot | Isolated temp workspace copy + `verify_cmd` outcome capture for Codex CLI, Claude Code, or local agent scripts. |
 | Deterministic scorers (`exact`, `contains`, `regex`, `recall@k`, `precision@k`, `mrr`, `task-success`, `tool-validity`, `step-efficiency`, `loop-detection`) | **Stable Core** | Blocking-eligible | Always executed before LLM judges; zero external API calls. |
 | SQLite trace cache (`--cache`) & `touchstone replay` | **Stable Core** | Blocking-eligible | Trial-aware SHA-256 keys; thread-safe SQLite locking. |
 | Multi-trial `pass@k` / `pass^k` & `touchstone compare` | **Stable Core** | Advisory / Blocking | Exact combinatorial estimators, clustered paired SEs, exact McNemar's test. |

@@ -1,0 +1,13 @@
+{
+  "kind": "command",
+  "name": "codex-cli",
+  "argv": [
+    "codex",
+    "exec",
+    "--json",
+    "--full-auto",
+    "{prompt}"
+  ],
+  "verify_cmd": ["python", "-m", "pytest", "-q"],
+  "timeout_seconds": 180
+}

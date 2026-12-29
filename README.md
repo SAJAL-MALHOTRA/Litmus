@@ -38,6 +38,21 @@ touchstone gate \
   --out results/smoke-gate.md --html results/smoke-diff.html
 ```
 
+### Testing CLI coding agents (`codex`, `claude`, custom scripts)
+
+Use `kind: "command"` to run any CLI agent inside an isolated temporary copy of a task workspace, track `files_changed` via SHA-256 diff, parse optional JSONL token usage, and grade outcomes deterministically via `verify_cmd` (e.g., `pytest`):
+
+```shell
+touchstone gate \
+  --dataset evals/coding_cases.jsonl \
+  --baseline examples/codex-target.json \
+  --candidate examples/claude-code-target.json \
+  --scorers task-success --max-regression 0.02 \
+  --out results/agent-gate.md --html results/agent-diff.html
+```
+
+See [examples/codex-target.json](examples/codex-target.json) and [examples/claude-code-target.json](examples/claude-code-target.json).
+
 ### Governance, Stability Matrix & Staged Rollout
 
 * **[CONTEXT.md](CONTEXT.md)** — Supported core vs. experimental/partial paths and explicit known limits.

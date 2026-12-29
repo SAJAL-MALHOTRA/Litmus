@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 
 from pydantic import Field, HttpUrl, ValidationError
 
+from touchstone.command_target import CommandTarget, CommandTargetConfig
 from touchstone.models import AgentStep, Case, Contract, RetrievedDocument, TargetConfig, Trace
 from touchstone.protocol_targets import (
     A2ATarget,
@@ -282,6 +283,8 @@ def build_target(config_data: dict[str, Any]) -> Target:
         return RawModelTarget(TargetConfig.model_validate(config_data))
     if kind == "echo":
         return EchoTarget(EchoTargetConfig.model_validate(config_data))
+    if kind == "command":
+        return CommandTarget(CommandTargetConfig.model_validate(config_data))
     if kind == "retrieval":
         config = HttpRetrievalConfig.model_validate(config_data)
         return HttpRetrievalTarget(config, name=config.name)

@@ -2,6 +2,12 @@
 
 All notable changes to `touchstone-eval` are documented here.
 
+## [0.5.2] - 2026-12-29
+
+### Added
+- **Native CLI coding-agent target (`kind: "command"`):** `CommandTarget` runs subprocess agents (Codex CLI, Claude Code, Gemini CLI, or custom Python scripts) inside an isolated temporary workspace copy, tracks `files_changed` via SHA-256 diff, parses Codex/Claude JSONL `usage` tokens, and runs deterministic `verify_cmd` test verification.
+- Ready-to-run target templates: `examples/codex-target.json` and `examples/claude-code-target.json`.
+
 ## [0.5.1] - 2026-12-29
 
 ### Added

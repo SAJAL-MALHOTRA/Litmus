@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "touchstone-eval"
-version = "0.5.1"
+version = "0.5.2"
 description = "Statistically rigorous, trace-first behavioral regression testing and release gating for AI pipelines"
 readme = "README.md"
 license = "MIT"

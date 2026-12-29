@@ -1,0 +1,13 @@
+{
+  "kind": "command",
+  "name": "claude-code-cli",
+  "argv": [
+    "claude",
+    "-p",
+    "{prompt}",
+    "--output-format",
+    "json"
+  ],
+  "verify_cmd": ["python", "-m", "pytest", "-q"],
+  "timeout_seconds": 180
+}

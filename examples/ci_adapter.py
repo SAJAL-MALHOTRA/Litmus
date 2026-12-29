@@ -31,7 +31,7 @@ from touchstone.cli import main as touchstone_main
 Phase = Literal["pilot", "shadow", "advisory", "blocking"]
 
 STABLE_TARGET_KINDS = frozenset({"echo", "raw", "retrieval", "rag", "agent"})
-ADVISORY_TARGET_KINDS = STABLE_TARGET_KINDS | frozenset({"mcp", "a2a"})
+ADVISORY_TARGET_KINDS = STABLE_TARGET_KINDS | frozenset({"command", "mcp", "a2a"})
 
 DETERMINISTIC_SCORERS = frozenset({
     "exact",
