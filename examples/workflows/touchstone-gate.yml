@@ -1,0 +1,64 @@
+name: Touchstone Behavioral Regression Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  unit-and-statistical-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Touchstone
+        run: python -m pip install -e ".[test]"
+      - name: Run unit, protocol, and Monte Carlo statistical tests
+        run: pytest -v
+      - name: Verify reproducible ablation benchmark
+        run: python benchmarks/run_ablation.py --out benchmarks/RESULTS.md
+
+  # Example reusable 3-way sequential release gate job:
+  #   exit 0 -> PASS (auto-merge allowed)
+  #   exit 1 -> FAIL (statistically confirmed regression -> block merge)
+  #   exit 3 -> UNCERTAIN (annotate PR with power-analysis sample recommendation)
+  example-three-way-gate:
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e .
+      - name: Run anytime-valid sequential release gate
+        id: gate
+        run: |
+          set +e
+          touchstone gate \
+            --dataset evals/support_cases.jsonl \
+            --baseline evals/prod_target.json \
+            --candidate evals/candidate_target.json \
+            --scorers task-success,tool-validity,loop-detection \
+            --max-regression 0.02 \
+            --alpha 0.05 \
+            --min-cases 15 \
+            --batch-size 5 \
+            --out results/gate.md \
+            --html results/trajectory-diff.html
+          EXIT_CODE=$?
+          echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+          cat results/gate.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$EXIT_CODE" -eq 1 ]; then
+            echo "::error::Statistically significant behavioral regression detected — deployment blocked."
+            exit 1
+          elif [ "$EXIT_CODE" -eq 3 ]; then
+            echo "::warning::Release gate UNCERTAIN — collect additional paired cases per power-analysis recommendation."
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: touchstone-gate-artifacts
+          path: results/

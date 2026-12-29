@@ -18,6 +18,23 @@ class Target(Protocol):
     def generate(self, case: Case) -> Trace: ...
 
 
+def _nonneg_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _extract_usage(usage: object) -> tuple[int | None, int | None, int | None]:
+    if not isinstance(usage, dict):
+        return None, None, None
+    prompt = _nonneg_int(usage.get("prompt_tokens"))
+    completion = _nonneg_int(usage.get("completion_tokens"))
+    total = _nonneg_int(usage.get("total_tokens"))
+    if total is None and prompt is not None and completion is not None:
+        total = prompt + completion
+    return prompt, completion, total
+
+
 class RawModelTarget:
     """Calls an OpenAI-compatible chat-completions endpoint directly."""
 
@@ -49,6 +66,9 @@ class RawModelTarget:
             output = payload["choices"][0]["message"]["content"]
             if not isinstance(output, str):
                 raise ValueError("endpoint response content is not a string")
+            prompt_tokens, completion_tokens, total_tokens = _extract_usage(
+                payload.get("usage")
+            )
             return Trace(
                 case_id=case.id,
                 target=self.name,
@@ -56,6 +76,9 @@ class RawModelTarget:
                 output=output,
                 started_at=started,
                 duration_ms=(time.perf_counter() - clock_start) * 1000,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
             )
         except HTTPError as exc:
             error = f"HTTP {exc.code}: {exc.reason}"

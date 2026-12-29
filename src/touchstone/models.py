@@ -51,6 +51,7 @@ class Trace(Contract):
     id: str = Field(default_factory=lambda: str(uuid4()))
     case_id: str
     target: str
+    trial_index: int = Field(default=0, ge=0)
     prompt: str
     output: str | None = None
     started_at: datetime = Field(default_factory=utc_now)
@@ -63,6 +64,10 @@ class Trace(Contract):
     agent_steps: list[AgentStep] = Field(default_factory=list)
     final_state: dict[str, Any] = Field(default_factory=dict)
     component_durations_ms: dict[str, float] = Field(default_factory=dict)
+    prompt_tokens: int | None = Field(default=None, ge=0)
+    completion_tokens: int | None = Field(default=None, ge=0)
+    total_tokens: int | None = Field(default=None, ge=0)
+    cluster_id: str | None = None
     cached: bool = False
 
 
@@ -71,6 +76,7 @@ class Score(Contract):
     trace_id: str
     case_id: str
     target: str
+    trial_index: int = Field(default=0, ge=0)
     scorer: str
     passed: bool
     expected: str
@@ -80,6 +86,7 @@ class Score(Contract):
     value: float | None = None
     threshold: float | None = None
     human_label: float | None = Field(default=None, ge=0, le=1)
+    duration_ms: float | None = Field(default=None, ge=0)
 
 
 class Run(Contract):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -12,12 +13,13 @@ from touchstone.targets import Target
 
 
 class SQLiteTraceCache:
-    """Persistent cache for successful target traces."""
+    """Thread-safe persistent cache for successful target traces."""
 
     def __init__(self, path: Path):
         self.path = path
+        self._lock = threading.Lock()
         path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(path) as connection:
+        with self._lock, sqlite3.connect(path, timeout=30.0) as connection:
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS trace_cache (
                     cache_key TEXT PRIMARY KEY,
@@ -27,7 +29,7 @@ class SQLiteTraceCache:
             """)
 
     def get(self, cache_key: str) -> Trace | None:
-        with sqlite3.connect(self.path) as connection:
+        with self._lock, sqlite3.connect(self.path, timeout=30.0) as connection:
             row = connection.execute(
                 "SELECT trace_json FROM trace_cache WHERE cache_key = ?",
                 (cache_key,),
@@ -35,7 +37,7 @@ class SQLiteTraceCache:
         return Trace.model_validate_json(row[0]) if row else None
 
     def put(self, cache_key: str, trace: Trace) -> None:
-        with sqlite3.connect(self.path) as connection:
+        with self._lock, sqlite3.connect(self.path, timeout=30.0) as connection:
             connection.execute(
                 """INSERT OR REPLACE INTO trace_cache
                    (cache_key, trace_json, created_at) VALUES (?, ?, ?)""",
@@ -44,18 +46,20 @@ class SQLiteTraceCache:
 
 
 class CachedTarget:
-    """Target decorator that caches successful traces by config and full case."""
+    """Target decorator that caches successful traces by config, case, and trial."""
 
     def __init__(self, target: Target, cache: SQLiteTraceCache):
         self.target = target
         self.cache = cache
         self.name = target.name
 
-    def generate(self, case: Case) -> Trace:
-        cached_trace = self.cache.get(self._cache_key(case))
+    def generate(self, case: Case, *, trial_index: int = 0) -> Trace:
+        cache_key = self._cache_key(case, trial_index)
+        cached_trace = self.cache.get(cache_key)
         if cached_trace is not None:
             return cached_trace.model_copy(update={
                 "id": str(uuid4()),
+                "trial_index": trial_index,
                 "started_at": utc_now(),
                 "duration_ms": 0,
                 "component_durations_ms": {
@@ -65,11 +69,13 @@ class CachedTarget:
             })
 
         trace = self.target.generate(case)
+        if trace.trial_index != trial_index:
+            trace = trace.model_copy(update={"trial_index": trial_index})
         if not trace.error:
-            self.cache.put(self._cache_key(case), trace)
+            self.cache.put(cache_key, trace)
         return trace
 
-    def _cache_key(self, case: Case) -> str:
+    def _cache_key(self, case: Case, trial_index: int = 0) -> str:
         config: Any = getattr(self.target, "config", {})
         if hasattr(config, "model_dump"):
             config = config.model_dump(mode="json")
@@ -80,6 +86,7 @@ class CachedTarget:
             "target_name": self.name,
             "target_config": config,
             "case": case.model_dump(mode="json"),
+            "trial_index": trial_index,
         }
         encoded = json.dumps(
             payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
