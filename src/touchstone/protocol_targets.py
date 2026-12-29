@@ -455,6 +455,7 @@ def snapshot_mcp_tools(
         }
 
     return {
+        "schema_version": "1.0",
         "endpoint": endpoint,
         "protocol_version": client._protocol_version,
         "captured_at": datetime.now(timezone.utc).isoformat(),

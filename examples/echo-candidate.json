@@ -1,0 +1,6 @@
+{
+  "kind": "echo",
+  "name": "echo-candidate-regressed",
+  "mode": "expected",
+  "fail_every": 3
+}

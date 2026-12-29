@@ -226,7 +226,9 @@ def test_paired_compare_mcnemar_and_clustered_se_inflation(tmp_path):
     assert "## Paired case flips" in md
     assert "case-1" in md
     assert "## Operational deltas" in md
-    data = json.loads(out_md.with_suffix(".json").read_text(encoding="utf-8"))
+    payload = json.loads(out_md.with_suffix(".json").read_text(encoding="utf-8"))
+    assert payload["schema_version"] == "1.0"
+    data = payload["comparisons"]
     assert data[0]["baseline_only_pass"] == 12
     assert data[0]["candidate_only_pass"] == 1
     assert data[0]["p_value"] < 0.01
