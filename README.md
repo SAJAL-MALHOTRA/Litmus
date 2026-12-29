@@ -14,10 +14,22 @@ Traditional software tests assume determinism (`2 + 2 = 4`). Most AI eval tools 
 | --- | --- | --- |
 | False-positive CI block rate on equal models (`92% vs 92%`, `N=120`) | 10.0% | **0.0%** *(returns `UNCERTAIN`, not false `FAIL`)* |
 | Confirmed regression (`94% vs 79%`, `N=120`, `max_regression=2%`) | 120/120 calls (0% saved) | **97.0% FAIL, 43.6% calls saved** |
-| Lenient judge MAE (40 human anchors + 260 unlabeled) | 0.109 | **0.046** (cross-fitted PPI++, 93.0% CI coverage, 1.79x mult.) |
+| Lenient judge MAE (40 human anchors + 260 unlabeled) | 0.109 | **0.046** (cross-fitted PPI++, 93.5% CI coverage, 1.85x mult.) |
 | Flaky agent consistency (`p=0.80`, 5 trials) | `pass^1 = 84.0%` | **`pass^5 = 44.0%`** exposed |
 
-> **Design philosophy:** Local-first JSONL/SQLite artifacts, SQLite trace caching + `$0` offline replay, deterministic assertions enforced ahead of LLM judges, and zero provider SDK lock-in.
+> **Project status (`v0.5.5` — Feature-Frozen Research & Engineering Release):** Touchstone is feature-frozen at `v0.5.5` as a self-contained, single-dependency statistical evaluation and behavioral regression-testing system. See **[docs/METHODS.md](docs/METHODS.md)** for full equations, assumptions, and failure modes, and **[examples/DEMO_REPORT.md](examples/DEMO_REPORT.md)** for a reproducible 15-case vs. 60-case release-decision walkthrough.
+
+### Architecture Layers
+
+| Layer | Modules / Commands | Role |
+| --- | --- | --- |
+| **Core runner** | `run`, `replay`, `--cache`, deterministic scorers | Trace capture (JSONL/SQLite), SHA-256 caching, deterministic assertions before judges |
+| **Statistical core** | `compare`, `stats.py` (`pass^k`, Student-$t$ clustered SE, McNemar, Holm) | Paired regression inference, case flips, latency/token deltas, offline HTML diff |
+| **Sequential gating** | `gate` (`BettingSequentialGate`) | Anytime-valid 3-way `PASS`/`UNCERTAIN`/`FAIL` with seeded stratified shuffling |
+| **Advisory calibration** | `calibration.py` (`PPI++`, `Rogan-Gladen`) | Human-anchor judge debiasing, 2-fold cross-fitting, Youden's $J$ refusal |
+| **Experimental / extensions** | `command`, `mcp`, `a2a`, `metamorphic`, `embodied` | Advisory CLI/protocol adapters and domain scorer plugins |
+
+> **Design philosophy & key limitations:** Local-first JSONL/SQLite artifacts, zero provider SDK lock-in, and honest uncertainty boundaries. All numbers in [benchmarks/RESULTS.md](benchmarks/RESULTS.md) are **controlled simulation validations**, not empirical production benchmarks; `touchstone gate` requires exchangeable paired cases and ~100–300+ (zero-noise) to 500–1,000+ (noisy) cases to certify `PASS` on equal models.
 
 ## Install
 
@@ -54,10 +66,12 @@ touchstone gate \
 
 See [examples/codex-target.json](examples/codex-target.json) and [examples/claude-code-target.json](examples/claude-code-target.json).
 
-### Governance, Stability Matrix & Staged Rollout
+### Documentation, Methodology & Reproducible Demo
 
+* **[docs/METHODS.md](docs/METHODS.md)** — Exact equations, estimands, assumptions, CI derivations, and failure modes for every statistical method.
+* **[examples/DEMO_REPORT.md](examples/DEMO_REPORT.md)** — Reproducible release-decision walkthrough (`python examples/demo_release_decision.py`) showing how statistical uncertainty changes a model-downgrade decision.
 * **[CONTEXT.md](CONTEXT.md)** — Supported core vs. experimental/partial paths and explicit known limits.
-* **[docs/ADOPTION.md](docs/ADOPTION.md)** — Staged enterprise rollout playbook (Due Diligence → Pilot → Shadow → Advisory → Blocking) + [examples/ci_adapter.py](examples/ci_adapter.py) allowlist wrapper.
+* **[docs/ADOPTION.md](docs/ADOPTION.md)** — Staged rollout playbook + [examples/ci_adapter.py](examples/ci_adapter.py) allowlist wrapper.
 * **[docs/adr/](docs/adr/)** — Architecture Decision Records (`0001`–`0004`) and **[CHANGELOG.md](CHANGELOG.md)**.
 
 ## Dataset

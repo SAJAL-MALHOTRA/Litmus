@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from statistics import NormalDist
 
 from touchstone.models import Score
+from touchstone.stats import student_t_ppf
 
 _STD_NORMAL = NormalDist(0.0, 1.0)
 
@@ -177,27 +178,36 @@ def ppi_calibration(
         mean_unlab = sum(u_vals) / m
 
         # 2-fold cross-fitting for lambda_hat when n >= 10 prevents in-sample
-        # optimism and preserves nominal 95% CI coverage on small anchor sets.
+        # optimism; exact within-fold rectifier variance + Student-t quantile
+        # preserve nominal 95% CI coverage on small anchor sets.
         if n >= 10:
             mid = n // 2
             folds = [(pairs[:mid], pairs[mid:]), (pairs[mid:], pairs[:mid])]
             fold_lams: list[float] = []
-            rectifiers: list[float] = []
+            fold_sizes: list[int] = []
+            fold_rect_means: list[float] = []
+            fold_rect_vars: list[float] = []
             for eval_fold, fit_fold in folds:
                 ff = [p[0] for p in fit_fold]
                 fy = [p[1] for p in fit_fold]
                 vf = _sample_var(ff)
                 denom = (1.0 + n / m) * vf
                 lam_k = _clip01(_sample_cov(fy, ff) / denom) if denom > 1e-12 else 0.0
+                r_k = [y_val - lam_k * f_val for f_val, y_val in eval_fold]
                 fold_lams.append(lam_k)
-                for f_val, y_val in eval_fold:
-                    rectifiers.append(y_val - lam_k * f_val)
-            lam = sum(fold_lams) / len(fold_lams)
-            theta_raw = (
-                (fold_lams[0] * mid + fold_lams[1] * (n - mid)) / n * mean_unlab
-                + sum(rectifiers) / n
-            )
-            var_rect = _sample_var(rectifiers)
+                fold_sizes.append(len(eval_fold))
+                fold_rect_means.append(sum(r_k) / len(r_k))
+                fold_rect_vars.append(_sample_var(r_k))
+            lam = sum(nk * lk for nk, lk in zip(fold_sizes, fold_lams)) / n
+            theta_raw = lam * mean_unlab + sum(
+                nk * rm for nk, rm in zip(fold_sizes, fold_rect_means)
+            ) / n
+            # Exact cross-fitted variance: (lam^2 * Var(f_unlab))/m + sum(n_k * Var(R_k))/n^2
+            var_rect_term = sum(
+                nk * rv for nk, rv in zip(fold_sizes, fold_rect_vars)
+            ) / (n * n)
+            se = math.sqrt((lam * lam * var_f_unlab) / m + var_rect_term)
+            crit = student_t_ppf(1.0 - alpha / 2.0, max(2, n - 2))
         else:
             var_f_lab = _sample_var(f_lab)
             cov_yf = _sample_cov(y_lab, f_lab)
@@ -206,8 +216,8 @@ def ppi_calibration(
             rectifiers = [y - lam * f for f, y in pairs]
             theta_raw = lam * mean_unlab + sum(rectifiers) / n
             var_rect = _sample_var(rectifiers)
-
-        se = math.sqrt((lam * lam * var_f_unlab) / m + var_rect / n)
+            se = math.sqrt((lam * lam * var_f_unlab) / m + var_rect / n)
+            crit = z
 
         var_y = _sample_var(y_lab)
         if se > 1e-12 and var_y > 1e-12:
@@ -225,8 +235,8 @@ def ppi_calibration(
             lambda_hat=lam,
             ppi_estimate=_clip01(theta_raw),
             se=se,
-            ci_low=_clip01(theta_raw - z * se),
-            ci_high=_clip01(theta_raw + z * se),
+            ci_low=_clip01(theta_raw - crit * se),
+            ci_high=_clip01(theta_raw + crit * se),
             effective_sample_multiplier=eff_mult,
         ))
 

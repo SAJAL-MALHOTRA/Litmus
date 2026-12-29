@@ -32,5 +32,5 @@
 | Estimator | Mean Absolute Error vs. Truth | Empirical 95% CI Coverage | Notes |
 | --- | ---: | ---: | --- |
 | Uncalibrated naive judge | 0.109 | — | Inflated by judge leniency bias |
-| **Touchstone PPI++ (2-fold cross-fit)** | **0.046** | **93.0%** | Effective human sample multiplier: **1.79x** |
+| **Touchstone PPI++ (2-fold cross-fit)** | **0.046** | **93.5%** | Effective human sample multiplier: **1.85x** |
 | **Touchstone Rogan-Gladen** | **0.091** | **92.5%** | Disjoint-pool joint bootstrap CI propagates TPR/TNR uncertainty |

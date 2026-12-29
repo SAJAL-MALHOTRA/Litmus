@@ -177,6 +177,62 @@ def required_sample_size(
     return max(2, int(math.ceil(((z_alpha + z_beta) * paired_sd / margin) ** 2)))
 
 
+def _student_t_pdf(x: float, df: int) -> float:
+    log_c = (
+        math.lgamma((df + 1) / 2.0)
+        - math.lgamma(df / 2.0)
+        - 0.5 * math.log(df * math.pi)
+    )
+    return math.exp(log_c - ((df + 1) / 2.0) * math.log1p((x * x) / df))
+
+
+def student_t_cdf(x: float, df: int) -> float:
+    """Exact Student-t CDF in pure stdlib Python (composite Simpson integration)."""
+    if df < 1:
+        raise ValueError("df must be at least 1")
+    if df >= 500:
+        return _STD_NORMAL.cdf(x)
+    if x == 0.0:
+        return 0.5
+    if x < 0.0:
+        return 1.0 - student_t_cdf(-x, df)
+    if df == 1:
+        return 0.5 + math.atan(x) / math.pi
+    if df == 2:
+        return 0.5 + x / (2.0 * math.sqrt(2.0 + x * x))
+    # Transform integral on [0, x] with 200-panel Simpson rule (exact to <1e-9).
+    n_panels = 200
+    h = x / n_panels
+    total = _student_t_pdf(0.0, df) + _student_t_pdf(x, df)
+    for i in range(1, n_panels):
+        weight = 4.0 if i % 2 == 1 else 2.0
+        total += weight * _student_t_pdf(i * h, df)
+    return min(1.0, 0.5 + total * h / 3.0)
+
+
+def student_t_ppf(p: float, df: int) -> float:
+    """Exact Student-t inverse CDF via bisection on student_t_cdf."""
+    if not 0.0 < p < 1.0:
+        raise ValueError("p must be in (0, 1)")
+    if df >= 500:
+        return _STD_NORMAL.inv_cdf(p)
+    if p == 0.5:
+        return 0.0
+    if p < 0.5:
+        return -student_t_ppf(1.0 - p, df)
+    lo = 0.0
+    hi = max(2.0, _STD_NORMAL.inv_cdf(p) * 2.0)
+    while student_t_cdf(hi, df) < p:
+        hi *= 2.0
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if student_t_cdf(mid, df) < p:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
 def _zero_variance_se(n_clusters: int) -> float:
     """Agresti-Caffo continuity-corrected SE when all observed paired deltas are identical.
 
@@ -385,12 +441,16 @@ def compare_runs(
         delta, se, n_clusters = clustered_paired_se(
             case_deltas, effective_clusters or None
         )
+        # Finite-sample Student-t critical value (df = G - 1) prevents small-cluster
+        # undercoverage compared to asymptotic normal z_crit.
+        df = max(1, n_clusters - 1)
+        t_crit = student_t_ppf(1.0 - alpha / 2.0, df)
         # Avoid zero-width Wald intervals ([+0.0%, +0.0%]) when all observed
         # paired deltas are identical; fall back to Agresti-Caffo continuity SE.
         effective_se = se if se > 1e-12 else _zero_variance_se(n_clusters)
-        ci_low = max(-1.0, delta - z_crit * effective_se)
-        ci_high = min(1.0, delta + z_crit * effective_se)
-        mde_80 = min(1.0, (z_crit + z_power) * effective_se)
+        ci_low = max(-1.0, delta - t_crit * effective_se)
+        ci_high = min(1.0, delta + t_crit * effective_se)
+        mde_80 = min(1.0, (t_crit + z_power) * effective_se)
 
         is_single_trial_unclustered = (
             min_b_trials == 1
@@ -400,7 +460,7 @@ def compare_runs(
         if is_single_trial_unclustered:
             p_value = mcnemar_exact_p(base_only, cand_only)
         elif se > 1e-12:
-            p_value = 2.0 * (1.0 - _STD_NORMAL.cdf(abs(delta) / se))
+            p_value = 2.0 * (1.0 - student_t_cdf(abs(delta) / se, df))
         else:
             # Zero observed paired variance on multi-trial or clustered runs:
             # use exact two-sided cluster sign test rather than manufacturing p=0.

@@ -2,6 +2,15 @@
 
 All notable changes to `touchstone-eval` are documented here.
 
+## [0.5.5] - 2026-12-29 *(Final Feature-Frozen Release)*
+
+### Added
+- **Mathematical specification (`docs/METHODS.md`):** Documents every estimator's exact equations, estimands, identifying assumptions, confidence intervals, judge calibration formulas, sequential bounds, and failure modes.
+- **Exact finite-sample Student-$t$ inference (`student_t_cdf`, `student_t_ppf`):** Used in `compare_runs()` ($df = G - 1$ clusters) and cross-fitted `ppi_calibration()` ($df = n - 2$ anchors) with exact within-fold cross-fitted variance, resolving small-cluster and small-anchor undercoverage.
+- **Independent simulation validation suite (`tests/test_statistical_validation.py`):** Monte Carlo coverage proofs for high-ICC clustered data (contrasting naive vs. clustered Student-$t$ CIs), multi-distribution sequential anytime-valid CS coverage, and cross-fitted PPI++ coverage across lenient/strict judge regimes.
+- **Reproducible release-decision demonstration (`examples/demo_release_decision.py`, `examples/DEMO_REPORT.md`):** End-to-end 15-case vs. 60-case customer-support model downgrade walkthrough showing how statistical uncertainty changes release decisions.
+- **Project freeze:** Architecture layer table, methodology links, and explicit limitations documented in `README.md`.
+
 ## [0.5.4] - 2026-12-29
 
 ### Fixed
