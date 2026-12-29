@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import math
+import random
 from collections import defaultdict
 from dataclasses import dataclass
+from statistics import NormalDist
 
 from touchstone.models import Score
+
+_STD_NORMAL = NormalDist(0.0, 1.0)
 
 
 @dataclass(frozen=True)
@@ -13,6 +18,58 @@ class CalibrationMetrics:
     mean_absolute_error: float
     mean_bias: float
     brier_score: float
+
+
+@dataclass(frozen=True)
+class PPICalibration:
+    """Prediction-Powered Inference (PPI++) calibrated estimate for an LLM judge.
+
+    Combines a small human-labeled anchor set {(f_i, Y_i)} with a larger set of
+    unlabeled judge scores {f_tilde_j} to produce an unbiased, bias-corrected
+    mean score and valid confidence interval even when the judge is biased.
+    """
+
+    target: str
+    component: str
+    n_labeled: int
+    n_unlabeled: int
+    naive_judge_mean: float
+    human_anchor_mean: float
+    lambda_hat: float
+    ppi_estimate: float
+    se: float
+    ci_low: float
+    ci_high: float
+    effective_sample_multiplier: float | None
+
+
+@dataclass(frozen=True)
+class RoganGladenCalibration:
+    """Rogan-Gladen bias-corrected pass rate for a binary LLM judge.
+
+    Validates the judge against human labels via TPR (sensitivity) and TNR
+    (specificity), refuses to certify judges with Youden's J = TPR + TNR - 1 <= 0,
+    and propagates both anchor calibration uncertainty and eval sampling variance
+    into a joint bootstrap confidence interval.
+    """
+
+    target: str
+    component: str
+    n_labeled: int
+    n_total: int
+    tp: int
+    fp: int
+    tn: int
+    fn: int
+    tpr: float | None
+    tnr: float | None
+    youden_j: float | None
+    is_valid: bool
+    observed_pass_rate: float
+    corrected_pass_rate: float | None
+    ci_low: float | None
+    ci_high: float | None
+    warning: str | None
 
 
 def judge_calibration(scores: list[Score]) -> list[CalibrationMetrics]:
@@ -36,3 +93,246 @@ def judge_calibration(scores: list[Score]) -> list[CalibrationMetrics]:
             brier_score=sum(diff * diff for diff in differences) / len(pairs),
         ))
     return summaries
+
+
+def _sample_var(values: list[float]) -> float:
+    n = len(values)
+    if n < 2:
+        return 0.0
+    mean = sum(values) / n
+    return sum((x - mean) ** 2 for x in values) / (n - 1)
+
+
+def _sample_cov(xs: list[float], ys: list[float]) -> float:
+    n = len(xs)
+    if n < 2:
+        return 0.0
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / (n - 1)
+
+
+def _clip01(value: float) -> float:
+    return max(0.0, min(1.0, value))
+
+
+def ppi_calibration(
+    scores: list[Score],
+    *,
+    scorer: str = "llm-judge",
+    alpha: float = 0.05,
+) -> list[PPICalibration]:
+    """Compute PPI++ bias-corrected judge estimates and confidence intervals."""
+    if not 0 < alpha < 1:
+        raise ValueError("alpha must be between 0 and 1")
+
+    labeled: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
+    unlabeled: dict[tuple[str, str], list[float]] = defaultdict(list)
+
+    for score in scores:
+        if score.scorer != scorer or score.value is None:
+            continue
+        key = (score.target, score.component)
+        if score.human_label is not None:
+            labeled[key].append((float(score.value), float(score.human_label)))
+        else:
+            unlabeled[key].append(float(score.value))
+
+    z = _STD_NORMAL.inv_cdf(1.0 - alpha / 2.0)
+    results: list[PPICalibration] = []
+
+    for key in sorted(labeled):
+        target, component = key
+        pairs = labeled[key]
+        u_vals = unlabeled.get(key, [])
+        n = len(pairs)
+        m = len(u_vals)
+        f_lab = [p[0] for p in pairs]
+        y_lab = [p[1] for p in pairs]
+        all_f = f_lab + u_vals
+        naive_mean = sum(all_f) / len(all_f)
+        human_mean = sum(y_lab) / n
+
+        if m == 0 or n < 2:
+            # No unlabeled pool or too few anchors for power-tuning: exact human-only estimate.
+            var_y = _sample_var(y_lab)
+            se = math.sqrt(var_y / n) if n >= 2 else 0.0
+            results.append(PPICalibration(
+                target=target,
+                component=component,
+                n_labeled=n,
+                n_unlabeled=m,
+                naive_judge_mean=naive_mean,
+                human_anchor_mean=human_mean,
+                lambda_hat=0.0,
+                ppi_estimate=_clip01(human_mean),
+                se=se,
+                ci_low=_clip01(human_mean - z * se),
+                ci_high=_clip01(human_mean + z * se),
+                effective_sample_multiplier=1.0 if n >= 2 else None,
+            ))
+            continue
+
+        var_f_lab = _sample_var(f_lab)
+        var_f_unlab = _sample_var(u_vals) if m >= 2 else var_f_lab
+        cov_yf = _sample_cov(y_lab, f_lab)
+
+        # Optimal PPI++ power-tuning parameter (Angelopoulos, Duchi & Zrnic 2024):
+        # lambda* = Cov(Y, f) / ((1 + n/N) * Var(f)), clipped to [0, 1].
+        denom = (1.0 + n / m) * var_f_lab
+        lam = _clip01(cov_yf / denom) if denom > 1e-12 else 0.0
+
+        rectifiers = [y - lam * f for f, y in pairs]
+        mean_unlab = sum(u_vals) / m
+        mean_rect = sum(rectifiers) / n
+        theta_raw = lam * mean_unlab + mean_rect
+
+        var_rect = _sample_var(rectifiers)
+        se = math.sqrt((lam * lam * var_f_unlab) / m + var_rect / n)
+
+        var_y = _sample_var(y_lab)
+        if se > 1e-12 and var_y > 1e-12:
+            eff_mult: float | None = (var_y / n) / (se * se)
+        else:
+            eff_mult = None
+
+        results.append(PPICalibration(
+            target=target,
+            component=component,
+            n_labeled=n,
+            n_unlabeled=m,
+            naive_judge_mean=naive_mean,
+            human_anchor_mean=human_mean,
+            lambda_hat=lam,
+            ppi_estimate=_clip01(theta_raw),
+            se=se,
+            ci_low=_clip01(theta_raw - z * se),
+            ci_high=_clip01(theta_raw + z * se),
+            effective_sample_multiplier=eff_mult,
+        ))
+
+    return results
+
+
+def _rogan_gladen_point(
+    p_obs: float, tp: int, fp: int, tn: int, fn: int
+) -> tuple[float | None, float | None, float | None, float | None]:
+    pos = tp + fn
+    neg = tn + fp
+    if pos == 0 or neg == 0:
+        return None, None, None, None
+    tpr = tp / pos
+    tnr = tn / neg
+    j = tpr + tnr - 1.0
+    if j <= 0.0:
+        return tpr, tnr, j, None
+    corrected = _clip01((p_obs + tnr - 1.0) / j)
+    return tpr, tnr, j, corrected
+
+
+def rogan_gladen_calibration(
+    scores: list[Score],
+    *,
+    scorer: str = "llm-judge",
+    alpha: float = 0.05,
+    bootstrap_samples: int = 1000,
+    seed: int = 0,
+) -> list[RoganGladenCalibration]:
+    """Compute Rogan-Gladen bias-corrected binary pass rates with joint bootstrap CIs."""
+    if not 0 < alpha < 1:
+        raise ValueError("alpha must be between 0 and 1")
+
+    labeled: dict[tuple[str, str], list[tuple[bool, bool]]] = defaultdict(list)
+    all_passed: dict[tuple[str, str], list[bool]] = defaultdict(list)
+
+    for score in scores:
+        if score.scorer != scorer:
+            continue
+        key = (score.target, score.component)
+        all_passed[key].append(bool(score.passed))
+        if score.human_label is not None:
+            threshold = score.threshold if score.threshold is not None else 0.5
+            human_pass = score.human_label >= threshold
+            labeled[key].append((bool(score.passed), human_pass))
+
+    rng = random.Random(seed)
+    results: list[RoganGladenCalibration] = []
+
+    for key in sorted(labeled):
+        target, component = key
+        pairs = labeled[key]
+        obs = all_passed[key]
+        n_labeled = len(pairs)
+        n_total = len(obs)
+        p_obs = sum(obs) / n_total if n_total else 0.0
+
+        tp = sum(1 for j_pass, h_pass in pairs if j_pass and h_pass)
+        fp = sum(1 for j_pass, h_pass in pairs if j_pass and not h_pass)
+        tn = sum(1 for j_pass, h_pass in pairs if not j_pass and not h_pass)
+        fn = sum(1 for j_pass, h_pass in pairs if not j_pass and h_pass)
+
+        tpr, tnr, youden_j, corrected = _rogan_gladen_point(p_obs, tp, fp, tn, fn)
+
+        warning: str | None = None
+        if tp + fn == 0 or tn + fp == 0:
+            warning = (
+                "human anchor set lacks both positive and negative examples; "
+                "cannot estimate TPR and TNR"
+            )
+            is_valid = False
+        elif youden_j is not None and youden_j <= 0.0:
+            warning = (
+                f"judge fails calibration (TPR + TNR = {youden_j + 1.0:.3f} <= 1.0); "
+                "refusing to certify bias-corrected pass rate"
+            )
+            is_valid = False
+        else:
+            is_valid = True
+
+        ci_low: float | None = None
+        ci_high: float | None = None
+        if is_valid and bootstrap_samples > 0 and n_labeled >= 2 and n_total >= 1:
+            boot_estimates: list[float] = []
+            for _ in range(bootstrap_samples):
+                b_pairs = [pairs[rng.randrange(n_labeled)] for _ in range(n_labeled)]
+                b_obs = [obs[rng.randrange(n_total)] for _ in range(n_total)]
+                b_tp = sum(1 for jp, hp in b_pairs if jp and hp)
+                b_fp = sum(1 for jp, hp in b_pairs if jp and not hp)
+                b_tn = sum(1 for jp, hp in b_pairs if not jp and not hp)
+                b_fn = sum(1 for jp, hp in b_pairs if not jp and hp)
+                _, _, _, b_corr = _rogan_gladen_point(
+                    sum(b_obs) / n_total, b_tp, b_fp, b_tn, b_fn
+                )
+                if b_corr is not None:
+                    boot_estimates.append(b_corr)
+            if len(boot_estimates) >= 10:
+                boot_estimates.sort()
+                lo_idx = max(0, int(math.floor((alpha / 2.0) * len(boot_estimates))))
+                hi_idx = min(
+                    len(boot_estimates) - 1,
+                    int(math.ceil((1.0 - alpha / 2.0) * len(boot_estimates))) - 1,
+                )
+                ci_low = boot_estimates[lo_idx]
+                ci_high = boot_estimates[hi_idx]
+
+        results.append(RoganGladenCalibration(
+            target=target,
+            component=component,
+            n_labeled=n_labeled,
+            n_total=n_total,
+            tp=tp,
+            fp=fp,
+            tn=tn,
+            fn=fn,
+            tpr=tpr,
+            tnr=tnr,
+            youden_j=youden_j,
+            is_valid=is_valid,
+            observed_pass_rate=p_obs,
+            corrected_pass_rate=corrected,
+            ci_low=ci_low,
+            ci_high=ci_high,
+            warning=warning,
+        ))
+
+    return results

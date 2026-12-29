@@ -1,6 +1,22 @@
 # Touchstone
 
-Touchstone is a small, trace-first model evaluation runner. It reads JSONL cases, captures target traces, applies deterministic component-aware code scorers, and writes a Markdown report plus JSONL and SQLite results.
+**Statistically rigorous, trace-first behavioral regression testing and release gating for AI applications, agents, RAG pipelines, and MCP servers.**
+
+Traditional software tests assume determinism (`2 + 2 = 4`). Most AI eval tools report fixed-sample point averages from uncalibrated LLM judges and block CI on noisy binary thresholds. **Touchstone** combines four primitives in a single, zero-server Python CLI (`pydantic` is its only runtime dependency):
+
+1. **Anytime-Valid Sequential 3-Way CI Gating (`touchstone gate`)** — Predictable plug-in Empirical-Bernstein betting supermartingales stop early as soon as `PASS` (`exit 0`) or `FAIL` (`exit 1`) is statistically certified, cutting CI model calls by **38–44%** while returning `UNCERTAIN` (`exit 3`) + a power-analysis sample recommendation instead of flaky red builds.
+2. **Calibrated LLM-as-a-Judge (`PPI++` & `Rogan-Gladen`)** — Pairs a small human-labeled anchor split with unlabeled runs to produce bias-corrected pass rates, valid confidence intervals, effective sample multipliers, and automatic refusal when a judge fails calibration ($\text{TPR}+\text{TNR} \le 1$).
+3. **Multi-Trial Consistency & Paired PR Diffs (`touchstone compare --html`)** — Unbiased `pass@k` and `pass^k` ($\binom{c}{k}/\binom{n}{k}$), cluster-robust paired standard errors, exact McNemar's test, token/latency deltas, and a single-file offline HTML trajectory diff & axial-coding failure tagger.
+4. **Oracle-Free Metamorphic Probes & MCP Contract Drift (`touchstone metamorphic`, `touchstone mcp-diff`)** — Paraphrase, RAG distractor/order, and typed-effect prompt-injection non-interference checks plus Streamable HTTP MCP `tools/list` schema & silent description hash-diffing.
+
+| Reproducible Ablation ([benchmarks/RESULTS.md](benchmarks/RESULTS.md)) | Baseline / Naive | Touchstone |
+| --- | --- | --- |
+| False-positive CI block rate on equal models (`92% vs 92%`) | 10.0% | **0.0%** |
+| Confirmed regression (`94% vs 79%`, 120 paired cases) | 120/120 calls (0% saved) | **97.0% FAIL, 43.6% calls saved** |
+| Lenient judge MAE (40 human anchors + 260 unlabeled) | 0.109 | **0.046** (PPI++, 1.89x eff. sample mult.) |
+| Flaky agent consistency (`p=0.80`, 5 trials) | `pass^1 = 84.0%` | **`pass^5 = 44.0%`** exposed |
+
+> **Design philosophy:** Local-first JSONL/SQLite artifacts, SQLite trace caching + `$0` offline replay, deterministic assertions enforced ahead of LLM judges, and zero provider SDK lock-in.
 
 ## Install
 
@@ -151,6 +167,72 @@ The MCP target initializes a Streamable HTTP session and calls the configured to
 The A2A target sends a blocking text `message/send` over JSON-RPC and captures text from a completed task or returned message. The endpoint should be the JSON-RPC transport URL declared by the remote agent. Agent-card discovery, streaming, task polling, and non-text parts are not implemented. Both targets accept the standard `api_key_env`, `timeout_seconds`, and `headers` options; credentials belong in environment variables, not config files.
 
 The protocol tests use local deterministic fixtures. No live MCP/A2A services, model endpoints, or credentials are required. The MCP request flow follows the [2025-11-25 Streamable HTTP and tools specifications](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) and the A2A target uses the [v0.3 JSON-RPC message/send contract](https://a2a-protocol.org/v0.3.0/specification/).
+
+## v0.5 multi-trial reliability, calibrated judges, paired comparison, and sequential CI gating
+
+Run multiple independent trials per case with bounded worker concurrency to measure agent consistency via exact unbiased **`pass@k`** and **`pass^k`** ($\binom{c}{k}/\binom{n}{k}$) alongside OpenAI `usage` token accounting:
+
+```shell
+touchstone run --dataset cases.jsonl --target prod.json \
+  --scorers exact --trials 5 --concurrency 4 --cache cache.sqlite3 \
+  --out results/prod.md
+```
+
+Compare two recorded runs on identical paired cases with **clustered standard errors**, exact two-sided **McNemar's test**, 80%-power **MDE**, paired `Pass -> Fail` flip lists, and token/latency deltas:
+
+```shell
+touchstone compare --baseline results/prod.jsonl --candidate results/cheap.jsonl \
+  --out results/compare.md
+```
+
+When `metadata.human_judge_score` labels are provided on a subset of cases, Touchstone automatically computes **PPI++** bias-corrected judge estimates (with optimal power-tuning $\hat{\lambda}$ and effective sample multiplier) and **Rogan-Gladen** binary calibration (with TPR/TNR validation, joint bootstrap CIs, and automatic refusal when $\text{TPR}+\text{TNR} \le 1$).
+
+Run an **anytime-valid 3-way sequential CI release gate** (predictable Empirical-Bernstein betting supermartingales with Bonferroni correction across metrics) that stops early on clear passes or regressions—saving CI API calls while eliminating peeking bias:
+
+```shell
+# Live streaming gate (stops calling both targets as soon as PASS or FAIL is certified)
+touchstone gate --dataset cases.jsonl \
+  --baseline prod.json --candidate cheap.json \
+  --scorers exact --max-regression 0.02 --alpha 0.05 \
+  --min-cases 10 --batch-size 5 --out results/gate.md
+
+# Offline gate over saved JSONL runs
+touchstone gate --baseline-traces results/prod.jsonl \
+  --candidate-traces results/cheap.jsonl \
+  --max-regression 0.02 --out results/gate.md
+```
+
+Gate exit codes: `0` = **PASS** (certified within regression tolerance), `1` = **FAIL** (statistically confirmed regression), `2` = invalid input/error, `3` = **UNCERTAIN** (budget exhausted without statistical separation; report prints a power-analysis sample-size recommendation).
+
+Add `--html results/diff.html` to `touchstone compare` or `touchstone gate` to generate a **zero-server static HTML trajectory diff & axial-coding failure tagger** (view flipped cases side-by-side, tag failure modes locally, and export a failure taxonomy JSON or regression JSONL).
+
+### Metamorphic invariance probes & MCP `tools/list` drift
+
+Run oracle-free metamorphic invariance checks without new human gold labels (`paraphrase-polite`, `paraphrase-terse`, `surface-noise`, `rag-distractor`, `rag-reorder`, `effect-noninterference`):
+
+```shell
+touchstone metamorphic --dataset cases.jsonl --target agent.json \
+  --probes paraphrase-polite,effect-noninterference \
+  --max-violation-rate 0.0 --out results/metamorphic.md
+```
+
+Snapshot and diff MCP Streamable HTTP `tools/list` contracts in CI to catch both breaking `inputSchema` edits and silent natural-language tool description drift:
+
+```shell
+touchstone mcp-snapshot --endpoint http://localhost:8003/mcp --out mcp_v1.json
+touchstone mcp-diff --baseline mcp_v1.json --candidate mcp_v2.json \
+  --fail-on-description-drift --out results/mcp_drift.md
+```
+
+### Reproducible ablation benchmarks
+
+Run the deterministic zero-API-key ablation suite comparing naive fixed-threshold gating vs. Touchstone's anytime-valid sequential gate, `pass^1` vs. `pass^5`, uncalibrated judges vs. PPI++/Rogan-Gladen, and metamorphic non-interference:
+
+```shell
+python benchmarks/run_ablation.py --out benchmarks/RESULTS.md
+```
+
+See [benchmarks/RESULTS.md](benchmarks/RESULTS.md) and [examples/workflows/touchstone-gate.yml](examples/workflows/touchstone-gate.yml) (copy into `.github/workflows/` to enable the GitHub Actions CI gate).
 
 ## v0.1 scope
 

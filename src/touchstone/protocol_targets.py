@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.client import HTTPException
 from typing import Any, Literal
@@ -391,3 +393,127 @@ class A2ATarget:
         ) as exc:
             error = f"{type(exc).__name__}: {exc}"
         return _error_trace(case, self.name, "a2a", started_at, clock_start, error)
+
+
+# ---------------------------------------------------------------------------
+# MCP tools/list Contract & Description Drift Detection
+# ---------------------------------------------------------------------------
+
+
+def _canonical_hash(payload: Any) -> str:
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:16]
+
+
+@dataclass(frozen=True)
+class McpToolDrift:
+    tool_name: str
+    change_type: Literal["added", "removed", "schema_changed", "description_changed"]
+    severity: Literal["breaking", "behavioral_risk", "info"]
+    details: str
+
+
+def snapshot_mcp_tools(
+    endpoint: str,
+    *,
+    api_key_env: str | None = None,
+    headers: dict[str, str] | None = None,
+    timeout_seconds: float = 60.0,
+) -> dict[str, Any]:
+    """Query an MCP Streamable HTTP server via initialize + tools/list and hash contracts."""
+    cfg = McpTargetConfig(
+        name="mcp-snapshot",
+        endpoint=endpoint,  # type: ignore[arg-type]
+        tool_name="_snapshot_",
+        api_key_env=api_key_env,
+        timeout_seconds=timeout_seconds,
+        headers=headers or {},
+    )
+    client = McpToolTarget(cfg)
+    req_headers = _headers(api_key_env, headers or {})
+    client._initialize(req_headers)
+    result = client._request("tools/list", {}, req_headers)
+    raw_tools = result.get("tools", [])
+    if not isinstance(raw_tools, list):
+        raise ValueError("MCP tools/list result must contain a tools array")
+
+    tools_map: dict[str, dict[str, Any]] = {}
+    for tool in raw_tools:
+        if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
+            continue
+        name = tool["name"]
+        description = str(tool.get("description") or "")
+        input_schema = tool.get("inputSchema") or {}
+        tools_map[name] = {
+            "name": name,
+            "description": description,
+            "description_hash": _canonical_hash(description),
+            "input_schema": input_schema,
+            "schema_hash": _canonical_hash(input_schema),
+        }
+
+    return {
+        "endpoint": endpoint,
+        "protocol_version": client._protocol_version,
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+        "tool_count": len(tools_map),
+        "tools": dict(sorted(tools_map.items())),
+    }
+
+
+def diff_mcp_snapshots(
+    baseline: dict[str, Any], candidate: dict[str, Any]
+) -> list[McpToolDrift]:
+    """Detect removed tools, JSON-schema drift, and silent description drift."""
+    b_tools = baseline.get("tools", {})
+    c_tools = candidate.get("tools", {})
+    if not isinstance(b_tools, dict) or not isinstance(c_tools, dict):
+        raise ValueError("MCP snapshots must contain a 'tools' object")
+
+    drifts: list[McpToolDrift] = []
+    all_names = sorted(set(b_tools) | set(c_tools))
+    for name in all_names:
+        if name not in c_tools:
+            drifts.append(McpToolDrift(
+                tool_name=name,
+                change_type="removed",
+                severity="breaking",
+                details=f"tool {name!r} was removed from tools/list",
+            ))
+            continue
+        if name not in b_tools:
+            drifts.append(McpToolDrift(
+                tool_name=name,
+                change_type="added",
+                severity="info",
+                details=f"new tool {name!r} added (verify routing collisions with existing tools)",
+            ))
+            continue
+
+        b_entry = b_tools[name]
+        c_entry = c_tools[name]
+        if b_entry.get("schema_hash") != c_entry.get("schema_hash"):
+            drifts.append(McpToolDrift(
+                tool_name=name,
+                change_type="schema_changed",
+                severity="breaking",
+                details=(
+                    f"inputSchema hash changed "
+                    f"{b_entry.get('schema_hash')} -> {c_entry.get('schema_hash')}"
+                ),
+            ))
+        if b_entry.get("description_hash") != c_entry.get("description_hash"):
+            drifts.append(McpToolDrift(
+                tool_name=name,
+                change_type="description_changed",
+                severity="behavioral_risk",
+                details=(
+                    f"tool description changed silently "
+                    f"({b_entry.get('description_hash')} -> {c_entry.get('description_hash')}): "
+                    f"{b_entry.get('description', '')!r} -> {c_entry.get('description', '')!r}"
+                ),
+            ))
+
+    return drifts

@@ -324,6 +324,7 @@ def _score(
         trace_id=trace.id,
         case_id=case.id,
         target=trace.target,
+        trial_index=trace.trial_index,
         scorer=scorer,
         passed=passed,
         expected=expected,

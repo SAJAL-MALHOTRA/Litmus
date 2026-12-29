@@ -121,6 +121,7 @@ class LlmJudgeScorer:
                 trace_id=trace.id,
                 case_id=case.id,
                 target=trace.target,
+                trial_index=trace.trial_index,
                 scorer=self.name,
                 component=self.component,
                 passed=value >= threshold,
@@ -130,6 +131,7 @@ class LlmJudgeScorer:
                 value=float(value),
                 threshold=threshold,
                 human_label=human_label,
+                duration_ms=duration_ms,
             )
         except HTTPError as exc:
             error = f"HTTP {exc.code}: {exc.reason}"
@@ -225,6 +227,7 @@ class LlmJudgeScorer:
             trace_id=trace.id,
             case_id=case.id,
             target=trace.target,
+            trial_index=trace.trial_index,
             scorer=self.name,
             component=self.component,
             passed=False,
