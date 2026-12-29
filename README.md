@@ -2,18 +2,19 @@
 
 **Statistically rigorous, trace-first behavioral regression testing and release gating for AI applications, agents, RAG pipelines, and MCP servers.**
 
-Traditional software tests assume determinism (`2 + 2 = 4`). Most AI eval tools report fixed-sample point averages from uncalibrated LLM judges and block CI on noisy binary thresholds. **Touchstone** combines four primitives in a single, zero-server Python CLI (`pydantic` is its only runtime dependency):
+Traditional software tests assume determinism (`2 + 2 = 4`). Most AI eval tools report fixed-sample point averages from uncalibrated LLM judges and block CI on noisy binary thresholds. **Touchstone** focuses on three mathematically grounded primitives in a single, zero-server Python CLI (`pydantic` is its only runtime dependency):
 
-1. **Anytime-Valid Sequential 3-Way CI Gating (`touchstone gate`)** — Predictable plug-in Empirical-Bernstein betting supermartingales stop early as soon as `PASS` (`exit 0`) or `FAIL` (`exit 1`) is statistically certified, cutting CI model calls by **38–44%** while returning `UNCERTAIN` (`exit 3`) + a power-analysis sample recommendation instead of flaky red builds.
-2. **Calibrated LLM-as-a-Judge (`PPI++` & `Rogan-Gladen`)** — Pairs a small human-labeled anchor split with unlabeled runs to produce bias-corrected pass rates, valid confidence intervals, effective sample multipliers, and automatic refusal when a judge fails calibration ($\text{TPR}+\text{TNR} \le 1$).
-3. **Multi-Trial Consistency & Paired PR Diffs (`touchstone compare --html`)** — Unbiased `pass@k` and `pass^k` ($\binom{c}{k}/\binom{n}{k}$), cluster-robust paired standard errors, exact McNemar's test, token/latency deltas, and a single-file offline HTML trajectory diff & axial-coding failure tagger.
-4. **Oracle-Free Metamorphic Probes & MCP Contract Drift (`touchstone metamorphic`, `touchstone mcp-diff`)** — Paraphrase, RAG distractor/order, and typed-effect prompt-injection non-interference checks plus Streamable HTTP MCP `tools/list` schema & silent description hash-diffing.
+1. **Paired PR Diffs & Multi-Trial Consistency (`touchstone compare --html`)** — Exact combinatorial `pass@k` and `pass^k` ($\binom{c}{k}/\binom{n}{k}$), cluster-robust paired standard errors (with Agresti-Caffo finite-sample continuity bounds on zero-variance runs), exact McNemar's test, token/latency deltas, and a single-file offline HTML trajectory diff & axial-coding failure tagger.
+2. **Calibrated LLM-as-a-Judge (`PPI++` & `Rogan-Gladen`)** — Pairs a small human-labeled anchor split with unlabeled runs to produce bias-corrected pass rates, cross-fitted `PPI++` confidence intervals, disjoint-pool Rogan-Gladen bootstrap CIs, and automatic refusal when a judge fails calibration ($\text{TPR}+\text{TNR} \le 1$).
+3. **Anytime-Valid Sequential 3-Way CI Gating (`touchstone gate`)** — Predictable plug-in Empirical-Bernstein betting supermartingales with Bonferroni correction (`exit 0=PASS`, `1=FAIL`, `3=UNCERTAIN`). Built for **fast-failing severe regressions** and **high-volume regression suites (200–1,000+ paired cases)**; on small 10–50 case agent suites, use `touchstone compare --html` + `pass^k` rather than expecting early `PASS` from `gate`.
 
-| Reproducible Ablation ([benchmarks/RESULTS.md](benchmarks/RESULTS.md)) | Baseline / Naive | Touchstone |
+*(Experimental / advisory extensions also included: `kind: "command"` isolated CLI runner, Streamable HTTP MCP `tools/list` hash-diffing, and heuristic metamorphic probes — see [CONTEXT.md](CONTEXT.md) for the exact Stability Matrix.)*
+
+| Reproducible Statistical Ablation ([benchmarks/RESULTS.md](benchmarks/RESULTS.md)) | Baseline / Naive | Touchstone |
 | --- | --- | --- |
-| False-positive CI block rate on equal models (`92% vs 92%`) | 10.0% | **0.0%** |
-| Confirmed regression (`94% vs 79%`, 120 paired cases) | 120/120 calls (0% saved) | **97.0% FAIL, 43.6% calls saved** |
-| Lenient judge MAE (40 human anchors + 260 unlabeled) | 0.109 | **0.046** (PPI++, 1.89x eff. sample mult.) |
+| False-positive CI block rate on equal models (`92% vs 92%`, `N=120`) | 10.0% | **0.0%** *(returns `UNCERTAIN`, not false `FAIL`)* |
+| Confirmed regression (`94% vs 79%`, `N=120`, `max_regression=2%`) | 120/120 calls (0% saved) | **97.0% FAIL, 43.6% calls saved** |
+| Lenient judge MAE (40 human anchors + 260 unlabeled) | 0.109 | **0.046** (cross-fitted PPI++, 93.0% CI coverage, 1.79x mult.) |
 | Flaky agent consistency (`p=0.80`, 5 trials) | `pass^1 = 84.0%` | **`pass^5 = 44.0%`** exposed |
 
 > **Design philosophy:** Local-first JSONL/SQLite artifacts, SQLite trace caching + `$0` offline replay, deterministic assertions enforced ahead of LLM judges, and zero provider SDK lock-in.

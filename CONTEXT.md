@@ -20,15 +20,15 @@ Use this matrix when configuring your CI scope allowlist (see [docs/ADOPTION.md]
 | Deterministic scorers (`exact`, `contains`, `regex`, `recall@k`, `precision@k`, `mrr`, `task-success`, `tool-validity`, `step-efficiency`, `loop-detection`) | **Stable Core** | Blocking-eligible | Always executed before LLM judges; zero external API calls. |
 | SQLite trace cache (`--cache`) & `touchstone replay` | **Stable Core** | Blocking-eligible | Trial-aware SHA-256 keys; thread-safe SQLite locking. |
 | Multi-trial `pass@k` / `pass^k` & `touchstone compare` | **Stable Core** | Advisory / Blocking | Exact combinatorial estimators, clustered paired SEs, exact McNemar's test. |
-| `touchstone gate` (deterministic scorers) | **Stable Core** | Blocking-eligible *(after shadow)* | Anytime-valid Empirical-Bernstein betting supermartingale (`exit 0/1/3`). |
+| `touchstone gate` (deterministic scorers) | **Stable Core** | High-volume CI (`N>=200`) or fast-fail regression checks | Anytime-valid Empirical-Bernstein betting supermartingale (`exit 0/1/3`). On small suites (`N<100`), equal models stay `UNCERTAIN`; use `compare` + `pass^k`. |
 | `llm-judge` + `PPI++` & `Rogan-Gladen` calibration | **Advisory** | Advisory / Shadow only | Remote judge dependency; requires human anchor split (`metadata.human_judge_score`). |
-| `touchstone metamorphic` probes | **Experimental** | Advisory / Nightly | Rule-based paraphrase, RAG distractor/reorder, and typed-effect non-interference. |
+| `touchstone metamorphic` probes | **Experimental / Heuristic** | Advisory / Nightly | Simple rule-based text/RAG perturbations (polarity + Jaccard heuristic) and agent typed-effect diffing. |
 | `mcp` & `a2a` targets, `mcp-snapshot` / `mcp-diff` | **Partial / Minimal** | Advisory | Focused Streamable HTTP `tools/call` + `tools/list` and blocking text A2A `message/send`. |
 | `touchstone.embodied` (FindingDory offline proxies) | **Domain Plugin** | Research only | Offline frame-index matching proxy — **never** equivalent to Habitat simulator HL-SR. |
 
 ## Explicit Known Limits
 
-1. **Sequential gate assumptions:** `BettingSequentialGate` guarantees time-uniform Type-I error control ($\le \alpha$) under exchangeable/i.i.d. bounded paired differences in $[-1, 1]$. Do not sort datasets by difficulty before running `touchstone gate`; shuffle case order if cases are grouped by category.
+1. **Sequential gate operating regime:** `BettingSequentialGate` guarantees time-uniform Type-I error control ($\le \alpha$) under exchangeable bounded paired differences in $[-1, 1]$. Even with zero noise, certifying `PASS` requires ~103–121 paired cases at `max_regression=5%` and ~262–308 cases at `max_regression=2%` (more under paired noise). Do not expect early `PASS` on 10–50 case suites — use `touchstone compare` + `pass^k` there, and shuffle case order before running `touchstone gate`.
 2. **MCP target boundaries:** Implements Streamable HTTP (`2025-11-25`) `initialize`, `tools/list`, and single-tool `tools/call` (JSON or single SSE response). Does **not** implement stream resumption, server-initiated requests, resources, or prompts.
 3. **A2A target boundaries:** Implements blocking text `message/send` (`v0.3` JSON-RPC). Does **not** implement agent-card discovery, streaming, async task polling, or non-text parts.
 4. **JSON schema versioning:** CLI JSON sidecar outputs (`compare`, `gate`, `metamorphic`, `mcp-snapshot`, `mcp-diff`) carry `"schema_version": "1.0"`. Breaking JSON shape changes will increment the major schema version and be recorded in [CHANGELOG.md](CHANGELOG.md).

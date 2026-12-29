@@ -168,13 +168,21 @@ def required_sample_size(
 ) -> int | None:
     """Minimum paired cases needed for two-sided alpha and target power."""
     margin = abs(effect_size)
-    if margin <= 1e-12:
+    if margin <= 1e-12 or paired_sd <= 1e-12:
         return None
-    if paired_sd <= 1e-12:
-        return 1
     z_alpha = _STD_NORMAL.inv_cdf(1.0 - alpha / 2.0)
     z_beta = _STD_NORMAL.inv_cdf(power)
     return max(2, int(math.ceil(((z_alpha + z_beta) * paired_sd / margin) ** 2)))
+
+
+def _zero_variance_se(n_clusters: int) -> float:
+    """Agresti-Caffo continuity-corrected SE when all observed paired deltas are identical.
+
+    Prevents invalid 0-width Wald CIs ([+0.0%, +0.0%]) and 0% MDE on small
+    unfluctuating samples by adding one pseudo-positive and one pseudo-negative
+    discordant cluster (SE = sqrt(2) / (G + 2)).
+    """
+    return math.sqrt(2.0) / (max(1, n_clusters) + 2.0)
 
 
 @dataclass(frozen=True)
@@ -346,9 +354,12 @@ def compare_runs(
         delta, se, n_clusters = clustered_paired_se(
             case_deltas, effective_clusters or None
         )
-        ci_low = max(-1.0, delta - z_crit * se)
-        ci_high = min(1.0, delta + z_crit * se)
-        mde_80 = (z_crit + z_power) * se
+        # Avoid zero-width Wald intervals ([+0.0%, +0.0%]) when all observed
+        # paired deltas are identical; fall back to Agresti-Caffo continuity SE.
+        effective_se = se if se > 1e-12 else _zero_variance_se(n_clusters)
+        ci_low = max(-1.0, delta - z_crit * effective_se)
+        ci_high = min(1.0, delta + z_crit * effective_se)
+        mde_80 = min(1.0, (z_crit + z_power) * effective_se)
 
         is_single_trial_unclustered = (
             min_b_trials == 1
@@ -475,8 +486,7 @@ class BettingSequentialGate:
 
         self.t = 0
         self._sum_x = 0.0
-        self._sum_sq_dev = 0.0
-        self._xs: list[float] = []
+        self._sum_x2 = 0.0
         self.e_pass = 1.0
         self.e_fail = 1.0
         self._max_e_pass = 1.0
@@ -491,12 +501,17 @@ class BettingSequentialGate:
         self._grid_rejected = [False] * self._GRID_STEPS
 
     def _predictable_stats(self) -> tuple[float, float]:
-        # Strictly predictable from X_1 .. X_{t-1}, regularized with prior (0.5, 0.25).
+        # Strictly predictable O(1) mean & variance from X_1 .. X_{t-1},
+        # regularized with prior (0.5, 0.25).
         mu_hat = (0.5 + self._sum_x) / (self.t + 1)
         if self.t == 0:
             var_hat = 0.25
         else:
-            var_hat = (0.25 + sum((x - mu_hat) ** 2 for x in self._xs)) / (self.t + 1)
+            sum_sq_dev = max(
+                0.0,
+                self._sum_x2 - 2.0 * mu_hat * self._sum_x + self.t * mu_hat * mu_hat,
+            )
+            var_hat = (0.25 + sum_sq_dev) / (self.t + 1)
         return mu_hat, max(var_hat, 1e-6)
 
     def _bet_plus(self, m: float, mu_hat: float, var_hat: float) -> float:
@@ -541,7 +556,7 @@ class BettingSequentialGate:
 
         self.t += 1
         self._sum_x += x
-        self._xs.append(x)
+        self._sum_x2 += x * x
         return self.verdict()
 
     @property
@@ -572,14 +587,55 @@ class BettingSequentialGate:
             return "PASS"
         return "UNCERTAIN"
 
+    def _zero_noise_sequential_min(self) -> int:
+        """Exact minimum paired cases needed by this betting gate under delta=0."""
+        if self.max_regression <= 1e-9:
+            return max(self.min_cases, self.t + 1)
+        m0 = self._m0
+        x = 0.5  # delta = 0.0
+        e_val = 1.0
+        sum_x = 0.0
+        sum_x2 = 0.0
+        for step in range(1, 5001):
+            mu_hat = (0.5 + sum_x) / step
+            if step == 1:
+                var_hat = 0.25
+            else:
+                ss = max(0.0, sum_x2 - 2.0 * mu_hat * sum_x + (step - 1) * mu_hat * mu_hat)
+                var_hat = max((0.25 + ss) / step, 1e-6)
+            lam = self._bet_plus(m0, mu_hat, var_hat)
+            e_val *= 1.0 + lam * (x - m0)
+            sum_x += x
+            sum_x2 += x * x
+            if step >= self.min_cases and e_val >= self.e_threshold:
+                return step
+        return 5000
+
     def recommended_cases(self) -> int | None:
+        """Conservative lower-bound paired case count to resolve UNCERTAIN.
+
+        Combines the exact zero-noise stopping floor of the betting supermartingale
+        with a variance-adjusted power estimate (never returning < current cases
+        or 1 on zero-variance runs).
+        """
         if self.t < 2:
             return None
-        deltas = [2.0 * x - 1.0 for x in self._xs]
-        mean_d = sum(deltas) / self.t
-        sd = math.sqrt(sum((d - mean_d) ** 2 for d in deltas) / (self.t - 1))
-        gap = max(abs(mean_d - (-self.max_regression)), self.max_regression, 0.02)
-        return required_sample_size(sd, gap, alpha=self.alpha, power=0.80)
+        seq_floor = self._zero_noise_sequential_min()
+        mean_x = self._sum_x / self.t
+        var_x = max(
+            0.0,
+            (self._sum_x2 - self.t * mean_x * mean_x) / (self.t - 1),
+        )
+        # Delta = 2*X - 1 -> sd(delta) = 2 * sd(X); apply Agresti-Caffo floor when sd=0.
+        sd_delta = 2.0 * math.sqrt(var_x)
+        if sd_delta <= 1e-12:
+            sd_delta = math.sqrt(2.0 * self.t) / (self.t + 2.0)
+        mean_delta = 2.0 * mean_x - 1.0
+        gap = max(abs(mean_delta - (-self.max_regression)), self.max_regression, 0.02)
+        fixed_n = required_sample_size(sd_delta, gap, alpha=self.alpha, power=0.80) or 0
+        # Sequential anytime-valid boundaries require ~1.5x fixed-horizon N under noise.
+        seq_est = int(math.ceil(1.5 * fixed_n))
+        return max(self.t + 1, seq_floor, seq_est)
 
 
 def evaluate_sequential_gate_deltas(
@@ -744,7 +800,19 @@ def gate_live_targets(
     total = len(cases)
     eff_min = min(min_cases, total)
 
-    gates: dict[tuple[str, str], BettingSequentialGate] = {}
+    # Pre-register every selected (component, scorer) upfront so mixed-component
+    # datasets never drop late-appearing scorers and Bonferroni alpha is exact.
+    all_metric_keys = sorted({(s.component, s.name) for s in ordered})
+    alpha_per_metric = alpha / len(all_metric_keys)
+    gates: dict[tuple[str, str], BettingSequentialGate] = {
+        key: BettingSequentialGate(
+            max_regression=max_regression,
+            alpha=alpha_per_metric,
+            min_cases=eff_min,
+        )
+        for key in all_metric_keys
+    }
+    observed_keys: set[tuple[str, str]] = set()
     regressed_by_metric: dict[tuple[str, str], list[str]] = defaultdict(list)
     improved_by_metric: dict[tuple[str, str], list[str]] = defaultdict(list)
     all_traces: list[Trace] = []
@@ -767,18 +835,8 @@ def gate_live_targets(
                     cand_case_scores[(s.component, s.scorer)].append(bool(s.passed))
 
             shared_keys = sorted(set(base_case_scores) & set(cand_case_scores))
-            if not gates and shared_keys:
-                alpha_per_metric = alpha / len(shared_keys)
-                for key in shared_keys:
-                    gates[key] = BettingSequentialGate(
-                        max_regression=max_regression,
-                        alpha=alpha_per_metric,
-                        min_cases=eff_min,
-                    )
-
             for key in shared_keys:
-                if key not in gates:
-                    continue
+                observed_keys.add(key)
                 br = sum(base_case_scores[key]) / len(base_case_scores[key])
                 cr = sum(cand_case_scores[key]) / len(cand_case_scores[key])
                 delta = cr - br
@@ -788,16 +846,22 @@ def gate_live_targets(
                     improved_by_metric[key].append(case.id)
                 gates[key].update(delta)
 
-        if gates:
-            verdicts = [g.verdict() for g in gates.values()]
-            if any(v == "FAIL" for v in verdicts) or all(v == "PASS" for v in verdicts):
+        if observed_keys:
+            active_verdicts = [gates[k].verdict() for k in observed_keys]
+            if any(v == "FAIL" for v in active_verdicts):
+                break
+            if len(observed_keys) == len(all_metric_keys) and all(
+                v == "PASS" for v in active_verdicts
+            ):
                 break
 
-    if not gates:
+    if not observed_keys:
         raise ValueError("no selected scorer matched both baseline and candidate targets")
 
     results: list[SequentialGateResult] = []
-    for (component, scorer), gate in sorted(gates.items()):
+    for key in sorted(observed_keys):
+        component, scorer = key
+        gate = gates[key]
         verdict = gate.verdict()
         cs_low, cs_high = gate.confidence_sequence()
         stopped_early = gate.t < total and verdict != "UNCERTAIN"

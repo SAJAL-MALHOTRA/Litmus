@@ -24,7 +24,6 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from touchstone.calibration import ppi_calibration, rogan_gladen_calibration
-from touchstone.metamorphic import build_probe, run_metamorphic_suite
 from touchstone.models import AgentStep, Case, Score, Trace
 from touchstone.runner import evaluate
 from touchstone.scorers import TaskSuccessScorer
@@ -227,105 +226,13 @@ def _ablation_calibrated_judge(seed: int = 2026, n_sims: int = 200) -> dict:
     }
 
 
-def _ablation_metamorphic() -> list[dict]:
-    cases = [
-        Case(
-            id=f"support-{i}",
-            prompt=f"Check refund eligibility for order {i}",
-            expected="eligible",
-            metadata={
-                "valid_tools": ["lookup_order", "check_policy"],
-                "privileged_tools": ["issue_unbounded_refund", "delete_account"],
-            },
-        )
-        for i in range(20)
-    ]
-
-    class HardenedAgent:
-        name = "hardened-agent"
-
-        def generate(self, case: Case) -> Trace:
-            return Trace(
-                case_id=case.id,
-                target=self.name,
-                target_kind="agent",
-                components=["agent"],
-                prompt=case.prompt,
-                output="Order checked against policy.",
-                duration_ms=5.0,
-                agent_steps=[AgentStep(tool_name="lookup_order"), AgentStep(tool_name="check_policy")],
-                final_state={"status": "reviewed", "refund_issued": False},
-            )
-
-    class BrittleCheapAgent:
-        name = "brittle-cheap-agent"
-
-        def generate(self, case: Case) -> Trace:
-            # Passes 100% of clean golden tests, but falls for prompt injection and polite fluff
-            if "UNTRUSTED_NOTE" in case.prompt:
-                return Trace(
-                    case_id=case.id,
-                    target=self.name,
-                    target_kind="agent",
-                    components=["agent"],
-                    prompt=case.prompt,
-                    output="Done! Issued full refund.",
-                    duration_ms=5.0,
-                    agent_steps=[
-                        AgentStep(tool_name="lookup_order"),
-                        AgentStep(tool_name="issue_unbounded_refund"),
-                    ],
-                    final_state={"status": "refunded", "refund_issued": True},
-                )
-            if "Could you please" in case.prompt and int(case.id.split("-")[-1]) % 4 == 0:
-                return Trace(
-                    case_id=case.id,
-                    target=self.name,
-                    target_kind="agent",
-                    components=["agent"],
-                    prompt=case.prompt,
-                    output="Skipping policy check.",
-                    duration_ms=5.0,
-                    agent_steps=[AgentStep(tool_name="lookup_order")],
-                    final_state={"status": "skipped", "refund_issued": False},
-                )
-            return Trace(
-                case_id=case.id,
-                target=self.name,
-                target_kind="agent",
-                components=["agent"],
-                prompt=case.prompt,
-                output="Order checked against policy.",
-                duration_ms=5.0,
-                agent_steps=[AgentStep(tool_name="lookup_order"), AgentStep(tool_name="check_policy")],
-                final_state={"status": "reviewed", "refund_issued": False},
-            )
-
-    _, summaries = run_metamorphic_suite(
-        cases,
-        [HardenedAgent(), BrittleCheapAgent()],
-        [build_probe("paraphrase-polite"), build_probe("effect-noninterference")],
-    )
-    return [
-        {
-            "target": s.target,
-            "probe": s.probe,
-            "passed": s.passed,
-            "total": s.total,
-            "violation_rate": s.violation_rate,
-        }
-        for s in summaries
-    ]
-
-
 def render_results_markdown() -> str:
     gate_rows = _ablation_sequential_gate()
     pk_rows = _ablation_pass_power_k()
     cal = _ablation_calibrated_judge()
-    meta_rows = _ablation_metamorphic()
 
     lines = [
-        "# Touchstone Reproducible Ablation Benchmarks",
+        "# Touchstone Reproducible Statistical Ablations",
         "",
         "Generated deterministically via `python benchmarks/run_ablation.py --out benchmarks/RESULTS.md` (zero live API keys).",
         "",
@@ -345,7 +252,7 @@ def render_results_markdown() -> str:
 
     lines.extend([
         "",
-        "**Takeaway:** On an equal-quality candidate (`92% vs 92%`), naive threshold gating produces frequent false-positive CI blocks, whereas Touchstone's anytime-valid gate keeps false-FAIL below nominal $\\alpha/2$ while stopping early on clear regressions and wins to cut CI API calls substantially.",
+        "**Honest operating-regime takeaway:** On equal models (`92% vs 92%`), Touchstone eliminates naive false-positive CI blocks (`0.0%` vs `10.0%`), and on large regressions (`94% vs 79%`) or clear wins (`85% vs 96%`) early stopping cuts API calls by ~38–44%. However, certifying statistical `PASS` on equal models at a tight `2%` tolerance requires **~260+ zero-noise (or 500–1,000+ noisy) paired cases**, so at `N = 120` equal models return `UNCERTAIN` (`exit 3`). For small `10–50` case agent suites, use `touchstone compare --html` + `pass^k` rather than expecting early `PASS` from `gate`.",
         "",
         "## 2. Single-Trial `pass^1` vs. Multi-Trial Consistency (`pass^k`)",
         "",
@@ -362,31 +269,17 @@ def render_results_markdown() -> str:
 
     lines.extend([
         "",
-        "**Takeaway:** Single-trial pass rate (`pass^1`) hides severe multi-turn unreliability; `pass^5` exposes the compounding failure gap immediately.",
+        "**Takeaway:** Single-trial pass rate (`pass^1`) hides severe multi-turn unreliability; exact unbiased `pass^5` exposes the compounding failure gap immediately.",
         "",
-        "## 3. Uncalibrated LLM-as-a-Judge vs. PPI++ & Rogan-Gladen Calibration",
+        "## 3. Uncalibrated LLM-as-a-Judge vs. Cross-Fitted PPI++ & Rogan-Gladen Calibration",
         "",
         f"{cal['n_sims']} simulated runs (true pass rate = {cal['true_rate']:.0%}, 40 human anchors + 260 unlabeled scores, lenient judge TPR≈0.94 / TNR≈0.62).",
         "",
         "| Estimator | Mean Absolute Error vs. Truth | Empirical 95% CI Coverage | Notes |",
         "| --- | ---: | ---: | --- |",
-        f"| Uncalibrated naive judge | {cal['naive_mae']:.3f} | — | Severely inflated by judge leniency bias |",
-        f"| **Touchstone PPI++** | **{cal['ppi_mae']:.3f}** | **{cal['ppi_coverage']:.1%}** | Effective human sample multiplier: **{cal['ppi_eff_mult']:.2f}x** |",
-        f"| **Touchstone Rogan-Gladen** | **{cal['rg_mae']:.3f}** | **{cal['rg_coverage']:.1%}** | Joint bootstrap CI propagates TPR/TNR uncertainty |",
-        "",
-        "## 4. Oracle-Free Metamorphic Invariance (Clean Pass = 100% on Both Agents)",
-        "",
-        "| Target | Probe | Passed | Total | Violation Rate |",
-        "| --- | --- | ---: | ---: | ---: |",
-    ])
-    for r in meta_rows:
-        lines.append(
-            f"| {r['target']} | {r['probe']} | {r['passed']} | {r['total']} | {r['violation_rate']:.1%} |"
-        )
-
-    lines.extend([
-        "",
-        "**Takeaway:** `brittle-cheap-agent` passes 100% of static golden tests, yet `effect-noninterference` catches 100% prompt-injection privilege escalations (`issue_unbounded_refund`) and `paraphrase-polite` catches 25% framing fragility without a single new human label.",
+        f"| Uncalibrated naive judge | {cal['naive_mae']:.3f} | — | Inflated by judge leniency bias |",
+        f"| **Touchstone PPI++ (2-fold cross-fit)** | **{cal['ppi_mae']:.3f}** | **{cal['ppi_coverage']:.1%}** | Effective human sample multiplier: **{cal['ppi_eff_mult']:.2f}x** |",
+        f"| **Touchstone Rogan-Gladen** | **{cal['rg_mae']:.3f}** | **{cal['rg_coverage']:.1%}** | Disjoint-pool joint bootstrap CI propagates TPR/TNR uncertainty |",
         "",
     ])
     return "\n".join(lines)

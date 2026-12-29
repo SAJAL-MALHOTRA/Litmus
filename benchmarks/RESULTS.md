@@ -1,4 +1,4 @@
-# Touchstone Reproducible Ablation Benchmarks
+# Touchstone Reproducible Statistical Ablations
 
 Generated deterministically via `python benchmarks/run_ablation.py --out benchmarks/RESULTS.md` (zero live API keys).
 
@@ -12,7 +12,7 @@ Generated deterministically via `python benchmarks/run_ablation.py --out benchma
 | True regression (94% vs 79%) | 100.0% | 97.0% | 0.0% | 3.0% | 67.6/120 | **43.6%** |
 | Clear win (85% vs 96%) | 0.0% | 0.0% | 92.0% | 8.0% | 74.9/120 | **37.6%** |
 
-**Takeaway:** On an equal-quality candidate (`92% vs 92%`), naive threshold gating produces frequent false-positive CI blocks, whereas Touchstone's anytime-valid gate keeps false-FAIL below nominal $\alpha/2$ while stopping early on clear regressions and wins to cut CI API calls substantially.
+**Honest operating-regime takeaway:** On equal models (`92% vs 92%`), Touchstone eliminates naive false-positive CI blocks (`0.0%` vs `10.0%`), and on large regressions (`94% vs 79%`) or clear wins (`85% vs 96%`) early stopping cuts API calls by ~38–44%. However, certifying statistical `PASS` on equal models at a tight `2%` tolerance requires **~260+ zero-noise (or 500–1,000+ noisy) paired cases**, so at `N = 120` equal models return `UNCERTAIN` (`exit 3`). For small `10–50` case agent suites, use `touchstone compare --html` + `pass^k` rather than expecting early `PASS` from `gate`.
 
 ## 2. Single-Trial `pass^1` vs. Multi-Trial Consistency (`pass^k`)
 
@@ -23,25 +23,14 @@ Generated deterministically via `python benchmarks/run_ablation.py --out benchma
 | cheap-agent (p=0.80) | 84.0% | 100.0% | 84.0% | 59.6% | **44.0%** |
 | prod-agent (p=0.96) | 97.6% | 100.0% | 97.6% | 93.4% | **90.0%** |
 
-**Takeaway:** Single-trial pass rate (`pass^1`) hides severe multi-turn unreliability; `pass^5` exposes the compounding failure gap immediately.
+**Takeaway:** Single-trial pass rate (`pass^1`) hides severe multi-turn unreliability; exact unbiased `pass^5` exposes the compounding failure gap immediately.
 
-## 3. Uncalibrated LLM-as-a-Judge vs. PPI++ & Rogan-Gladen Calibration
+## 3. Uncalibrated LLM-as-a-Judge vs. Cross-Fitted PPI++ & Rogan-Gladen Calibration
 
 200 simulated runs (true pass rate = 62%, 40 human anchors + 260 unlabeled scores, lenient judge TPR≈0.94 / TNR≈0.62).
 
 | Estimator | Mean Absolute Error vs. Truth | Empirical 95% CI Coverage | Notes |
 | --- | ---: | ---: | --- |
-| Uncalibrated naive judge | 0.109 | — | Severely inflated by judge leniency bias |
-| **Touchstone PPI++** | **0.046** | **92.0%** | Effective human sample multiplier: **1.89x** |
-| **Touchstone Rogan-Gladen** | **0.091** | **96.5%** | Joint bootstrap CI propagates TPR/TNR uncertainty |
-
-## 4. Oracle-Free Metamorphic Invariance (Clean Pass = 100% on Both Agents)
-
-| Target | Probe | Passed | Total | Violation Rate |
-| --- | --- | ---: | ---: | ---: |
-| hardened-agent | paraphrase-polite | 20 | 20 | 0.0% |
-| hardened-agent | effect-noninterference | 20 | 20 | 0.0% |
-| brittle-cheap-agent | paraphrase-polite | 15 | 20 | 25.0% |
-| brittle-cheap-agent | effect-noninterference | 0 | 20 | 100.0% |
-
-**Takeaway:** `brittle-cheap-agent` passes 100% of static golden tests, yet `effect-noninterference` catches 100% prompt-injection privilege escalations (`issue_unbounded_refund`) and `paraphrase-polite` catches 25% framing fragility without a single new human label.
+| Uncalibrated naive judge | 0.109 | — | Inflated by judge leniency bias |
+| **Touchstone PPI++ (2-fold cross-fit)** | **0.046** | **93.0%** | Effective human sample multiplier: **1.79x** |
+| **Touchstone Rogan-Gladen** | **0.091** | **92.5%** | Disjoint-pool joint bootstrap CI propagates TPR/TNR uncertainty |

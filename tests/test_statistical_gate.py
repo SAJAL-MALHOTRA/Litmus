@@ -469,3 +469,73 @@ def test_cli_live_sequential_gate_stops_early_and_returns_3_way_exit_codes(tmp_p
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_zero_variance_bounds_and_mixed_component_live_gate():
+    from touchstone.scorers import TaskSuccessScorer
+    from touchstone.stats import gate_live_targets
+
+    # 1. Zero-variance 8/8 vs 8/8 must NOT report 0-width CI ([0%, 0%]) or 0% MDE.
+    cases_8 = [Case(id=f"c-{i}", prompt=f"p-{i}", expected="ok") for i in range(8)]
+
+    class AlwaysOk:
+        def __init__(self, name: str):
+            self.name = name
+
+        def generate(self, case: Case) -> Trace:
+            return Trace(
+                case_id=case.id, target=self.name, prompt=case.prompt,
+                output="ok", duration_ms=1.0,
+            )
+
+    r_base = evaluate(cases_8, [AlwaysOk("base")], [ExactScorer()], "d")
+    r_cand = evaluate(cases_8, [AlwaysOk("cand")], [ExactScorer()], "d")
+    comp = compare_runs(r_base.traces, r_base.scores, r_cand.traces, r_cand.scores)[0]
+    assert comp.ci_low < -0.20 and comp.ci_high > 0.20
+    assert comp.mde_80 > 0.30
+
+    # 2. Sequential gate on 8 identical 0.0 deltas must recommend >= 120 cases (never ~1!).
+    gate = BettingSequentialGate(max_regression=0.05, alpha=0.025, min_cases=8)
+    for _ in range(8):
+        gate.update(0.0)
+    assert gate.verdict() == "UNCERTAIN"
+    rec = gate.recommended_cases()
+    assert rec is not None and rec >= 120
+
+    # 3. Mixed-component live gate must NOT silently drop scorers appearing after case #1.
+    mixed_cases = [
+        Case(id=f"gen-{i}", prompt="g", expected="ok") for i in range(5)
+    ] + [
+        Case(
+            id=f"ag-{i}", prompt="a", expected="ok",
+            metadata={"expected_state": {"done": True}},
+        )
+        for i in range(5)
+    ]
+
+    class MixedTarget:
+        def __init__(self, name: str):
+            self.name = name
+
+        def generate(self, case: Case) -> Trace:
+            if case.id.startswith("gen-"):
+                return Trace(
+                    case_id=case.id, target=self.name, target_kind="generation",
+                    components=["generation"], prompt=case.prompt, output="ok", duration_ms=1.0,
+                )
+            return Trace(
+                case_id=case.id, target=self.name, target_kind="agent",
+                components=["agent"], prompt=case.prompt, output="ok",
+                final_state={"done": True}, duration_ms=1.0,
+            )
+
+    _, gate_results, _, _ = gate_live_targets(
+        mixed_cases,
+        MixedTarget("base"),
+        MixedTarget("cand"),
+        [ExactScorer(), TaskSuccessScorer()],
+        max_regression=0.05,
+        min_cases=5,
+        batch_size=5,
+    )
+    assert sorted(r.scorer for r in gate_results) == ["exact", "task-success"]

@@ -2,6 +2,15 @@
 
 All notable changes to `touchstone-eval` are documented here.
 
+## [0.5.3] - 2026-12-29
+
+### Fixed
+- **Zero-variance CI & MDE bounds (`compare_runs`):** Replaced degenerate `[+0.0%, +0.0%]` Wald CIs and `0.0%` MDE on identical runs with Agresti-Caffo finite-sample continuity bounds.
+- **Sequential `UNCERTAIN` sample recommendation (`BettingSequentialGate.recommended_cases`):** Eliminated the `~1 paired cases` bug on zero-variance runs; now computes the exact zero-noise sequential stopping floor alongside a variance-floored sequential sample estimate.
+- **Mixed-component live gating (`gate_live_targets`) & $O(1)$ variance:** Pre-registers all selected `(component, scorer)` pairs upfront so late-appearing scorers are never silently dropped and Bonferroni correction is exact; replaced the $O(T^2)$ variance scan with $O(1)$ running moments.
+- **Judge calibration math (`calibration.py`):** Added 2-fold cross-fitting to `ppi_calibration` (restoring ~95% nominal CI coverage on small anchor sets) and disjoint labeled/unlabeled resampling in `rogan_gladen_calibration`.
+- **Metamorphic & benchmark honesty:** Removed circular domain-hardcoded refund strings from `metamorphic.py`, added negation-polarity flip detection ahead of Jaccard similarity, removed the circular metamorphic section from `benchmarks/run_ablation.py`, and documented `BettingSequentialGate`'s exact sample-size operating regime in `README.md` and `CONTEXT.md`.
+
 ## [0.5.2] - 2026-12-29
 
 ### Added

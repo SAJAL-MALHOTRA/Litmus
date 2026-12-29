@@ -173,21 +173,40 @@ def ppi_calibration(
             ))
             continue
 
-        var_f_lab = _sample_var(f_lab)
-        var_f_unlab = _sample_var(u_vals) if m >= 2 else var_f_lab
-        cov_yf = _sample_cov(y_lab, f_lab)
-
-        # Optimal PPI++ power-tuning parameter (Angelopoulos, Duchi & Zrnic 2024):
-        # lambda* = Cov(Y, f) / ((1 + n/N) * Var(f)), clipped to [0, 1].
-        denom = (1.0 + n / m) * var_f_lab
-        lam = _clip01(cov_yf / denom) if denom > 1e-12 else 0.0
-
-        rectifiers = [y - lam * f for f, y in pairs]
+        var_f_unlab = _sample_var(u_vals) if m >= 2 else _sample_var(f_lab)
         mean_unlab = sum(u_vals) / m
-        mean_rect = sum(rectifiers) / n
-        theta_raw = lam * mean_unlab + mean_rect
 
-        var_rect = _sample_var(rectifiers)
+        # 2-fold cross-fitting for lambda_hat when n >= 10 prevents in-sample
+        # optimism and preserves nominal 95% CI coverage on small anchor sets.
+        if n >= 10:
+            mid = n // 2
+            folds = [(pairs[:mid], pairs[mid:]), (pairs[mid:], pairs[:mid])]
+            fold_lams: list[float] = []
+            rectifiers: list[float] = []
+            for eval_fold, fit_fold in folds:
+                ff = [p[0] for p in fit_fold]
+                fy = [p[1] for p in fit_fold]
+                vf = _sample_var(ff)
+                denom = (1.0 + n / m) * vf
+                lam_k = _clip01(_sample_cov(fy, ff) / denom) if denom > 1e-12 else 0.0
+                fold_lams.append(lam_k)
+                for f_val, y_val in eval_fold:
+                    rectifiers.append(y_val - lam_k * f_val)
+            lam = sum(fold_lams) / len(fold_lams)
+            theta_raw = (
+                (fold_lams[0] * mid + fold_lams[1] * (n - mid)) / n * mean_unlab
+                + sum(rectifiers) / n
+            )
+            var_rect = _sample_var(rectifiers)
+        else:
+            var_f_lab = _sample_var(f_lab)
+            cov_yf = _sample_cov(y_lab, f_lab)
+            denom = (1.0 + n / m) * var_f_lab
+            lam = _clip01(cov_yf / denom) if denom > 1e-12 else 0.0
+            rectifiers = [y - lam * f for f, y in pairs]
+            theta_raw = lam * mean_unlab + sum(rectifiers) / n
+            var_rect = _sample_var(rectifiers)
+
         se = math.sqrt((lam * lam * var_f_unlab) / m + var_rect / n)
 
         var_y = _sample_var(y_lab)
@@ -243,17 +262,18 @@ def rogan_gladen_calibration(
         raise ValueError("alpha must be between 0 and 1")
 
     labeled: dict[tuple[str, str], list[tuple[bool, bool]]] = defaultdict(list)
-    all_passed: dict[tuple[str, str], list[bool]] = defaultdict(list)
+    unlabeled_passed: dict[tuple[str, str], list[bool]] = defaultdict(list)
 
     for score in scores:
         if score.scorer != scorer:
             continue
         key = (score.target, score.component)
-        all_passed[key].append(bool(score.passed))
         if score.human_label is not None:
             threshold = score.threshold if score.threshold is not None else 0.5
             human_pass = score.human_label >= threshold
             labeled[key].append((bool(score.passed), human_pass))
+        else:
+            unlabeled_passed[key].append(bool(score.passed))
 
     rng = random.Random(seed)
     results: list[RoganGladenCalibration] = []
@@ -261,10 +281,11 @@ def rogan_gladen_calibration(
     for key in sorted(labeled):
         target, component = key
         pairs = labeled[key]
-        obs = all_passed[key]
+        u_obs = unlabeled_passed.get(key, [])
         n_labeled = len(pairs)
-        n_total = len(obs)
-        p_obs = sum(obs) / n_total if n_total else 0.0
+        n_unlabeled = len(u_obs)
+        n_total = n_labeled + n_unlabeled
+        p_obs = (sum(jp for jp, _ in pairs) + sum(u_obs)) / n_total if n_total else 0.0
 
         tp = sum(1 for j_pass, h_pass in pairs if j_pass and h_pass)
         fp = sum(1 for j_pass, h_pass in pairs if j_pass and not h_pass)
@@ -294,18 +315,27 @@ def rogan_gladen_calibration(
         if is_valid and bootstrap_samples > 0 and n_labeled >= 2 and n_total >= 1:
             boot_estimates: list[float] = []
             for _ in range(bootstrap_samples):
+                # Resample disjoint labeled and unlabeled pools jointly so
+                # overlap covariance in p_obs is preserved accurately.
                 b_pairs = [pairs[rng.randrange(n_labeled)] for _ in range(n_labeled)]
-                b_obs = [obs[rng.randrange(n_total)] for _ in range(n_total)]
+                b_u_obs = (
+                    [u_obs[rng.randrange(n_unlabeled)] for _ in range(n_unlabeled)]
+                    if n_unlabeled
+                    else []
+                )
+                b_p_obs = (sum(jp for jp, _ in b_pairs) + sum(b_u_obs)) / n_total
                 b_tp = sum(1 for jp, hp in b_pairs if jp and hp)
                 b_fp = sum(1 for jp, hp in b_pairs if jp and not hp)
                 b_tn = sum(1 for jp, hp in b_pairs if not jp and not hp)
                 b_fn = sum(1 for jp, hp in b_pairs if not jp and hp)
                 _, _, _, b_corr = _rogan_gladen_point(
-                    sum(b_obs) / n_total, b_tp, b_fp, b_tn, b_fn
+                    b_p_obs, b_tp, b_fp, b_tn, b_fn
                 )
                 if b_corr is not None:
                     boot_estimates.append(b_corr)
-            if len(boot_estimates) >= 10:
+            # Only report bootstrap CI if >= 90% of resamples stayed calibrated;
+            # otherwise the anchor set is too small/noisy to bound the ratio.
+            if len(boot_estimates) >= int(0.9 * bootstrap_samples):
                 boot_estimates.sort()
                 lo_idx = max(0, int(math.floor((alpha / 2.0) * len(boot_estimates))))
                 hi_idx = min(
@@ -314,6 +344,11 @@ def rogan_gladen_calibration(
                 )
                 ci_low = boot_estimates[lo_idx]
                 ci_high = boot_estimates[hi_idx]
+            else:
+                warning = (
+                    "bootstrap judge calibration unstable (too many degenerate resamples); "
+                    "add more human anchors"
+                )
 
         results.append(RoganGladenCalibration(
             target=target,
