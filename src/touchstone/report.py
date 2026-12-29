@@ -180,11 +180,12 @@ def render_comparison_markdown(comparisons: Sequence[PairedComparison]) -> str:
         "",
         f"- Baseline target: `{first.baseline_target}`",
         f"- Candidate target: `{first.candidate_target}`",
+        f"- Multiple-comparison correction: Holm-Bonferroni across {first.comparison_family_size} shared (component, scorer) metric(s)",
         "",
         "## Paired metric deltas",
         "",
-        "| Component | Scorer | Cases | Clusters | Baseline | Candidate | Delta | 95% CI | p-value | MDE@80% | pass^k |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- |",
+        "| Component | Scorer | Cases | Clusters | Baseline | Candidate | Delta | 95% CI | p-value | Holm p-adj | MDE@80% | pass^k |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |",
     ]
     for c in comparisons:
         pk_str = (
@@ -195,7 +196,8 @@ def render_comparison_markdown(comparisons: Sequence[PairedComparison]) -> str:
         lines.append(
             f"| {c.component} | {c.scorer} | {c.n_cases} | {c.n_clusters} "
             f"| {c.baseline_rate:.1%} | {c.candidate_rate:.1%} | {c.delta:+.1%} "
-            f"| [{c.ci_low:+.1%}, {c.ci_high:+.1%}] | {c.p_value:.4f} | {c.mde_80:.1%} | {pk_str} |"
+            f"| [{c.ci_low:+.1%}, {c.ci_high:+.1%}] | {c.p_value:.4f} | {c.p_value_adjusted:.4f} "
+            f"| {c.mde_80:.1%} | {pk_str} |"
         )
 
     lines.extend(["", "## Paired case flips", ""])
@@ -241,12 +243,15 @@ def render_gate_markdown(
     baseline_label: str,
     candidate_label: str,
 ) -> str:
+    sampling_mode = results[0].sampling_mode if results else "dataset_order"
+    seed_label = str(results[0].seed) if (results and results[0].seed is not None) else "none"
     lines = [
         f"# Touchstone sequential release gate: {overall}",
         "",
         f"- Baseline: `{baseline_label}`",
         f"- Candidate: `{candidate_label}`",
         f"- Overall verdict: **{overall}**",
+        f"- Case sampling: `{sampling_mode}` (seed: `{seed_label}`)",
         "",
         "## Anytime-valid metric gates",
         "",
@@ -263,16 +268,22 @@ def render_gate_markdown(
 
     uncertain = [r for r in results if r.verdict == "UNCERTAIN"]
     if uncertain:
-        lines.extend(["", "## Power-analysis recommendations (UNCERTAIN metrics)", ""])
+        lines.extend([
+            "",
+            "## Sample-size planning estimates (UNCERTAIN metrics)",
+            "",
+            "> **Note:** Heuristic planning estimates (combining the zero-noise sequential stopping floor with a variance-adjusted approximation), not a formal power certificate.",
+            "",
+        ])
         for r in uncertain:
             rec = (
-                f"at least ~{r.recommended_total_cases} paired cases"
+                f"~{r.recommended_total_cases} paired cases (planning estimate)"
                 if r.recommended_total_cases is not None
                 else "more paired cases"
             )
             lines.append(
                 f"- `{r.component}/{r.scorer}`: budget exhausted at {r.cases_evaluated} cases "
-                f"(anytime CS `[{r.cs_low:+.1%}, {r.cs_high:+.1%}]`); collect {rec} for 80% power."
+                f"(anytime CS `[{r.cs_low:+.1%}, {r.cs_high:+.1%}]`); plan for at least {rec}."
             )
 
     regressed_any = [r for r in results if r.regressed_cases]

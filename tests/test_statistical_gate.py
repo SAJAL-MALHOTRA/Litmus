@@ -464,7 +464,7 @@ def test_cli_live_sequential_gate_stops_early_and_returns_3_way_exit_codes(tmp_p
         assert rc_unc == 3
         unc_md = unc_out.read_text(encoding="utf-8")
         assert "UNCERTAIN" in unc_md
-        assert "Power-analysis recommendations" in unc_md
+        assert "Sample-size planning estimates" in unc_md
     finally:
         server.shutdown()
         server.server_close()
@@ -539,3 +539,141 @@ def test_zero_variance_bounds_and_mixed_component_live_gate():
         batch_size=5,
     )
     assert sorted(r.scorer for r in gate_results) == ["exact", "task-success"]
+
+
+def test_zero_variance_p_values_holm_correction_and_cluster_consistency():
+    from touchstone.scorers import ContainsScorer
+    from touchstone.stats import holm_adjust
+
+    # 1. Exact Holm-Bonferroni reference check
+    adj = holm_adjust([0.01, 0.04, 0.03, 0.20])
+    assert [round(x, 6) for x in adj] == [0.04, 0.09, 0.09, 0.20]
+
+    # 2. Multi-trial all-loss (N=8, trials=2) has se==0 and delta==-1.0:
+    #    MUST report exact sign-test p = 2 * 0.5^8 = 0.0078125, NEVER p = 0.0.
+    cases_8 = [Case(id=f"c-{i}", prompt=f"p-{i}", expected="ok") for i in range(8)]
+
+    class ConstTarget:
+        def __init__(self, name: str, out: str, cluster_prefix: str | None = None):
+            self.name = name
+            self.out = out
+            self.cluster_prefix = cluster_prefix
+
+        def generate(self, case: Case) -> Trace:
+            idx = int(case.id.split("-")[-1])
+            cl = f"{self.cluster_prefix}-{idx // 2}" if self.cluster_prefix else None
+            return Trace(
+                case_id=case.id, target=self.name, prompt=case.prompt,
+                output=self.out, duration_ms=1.0, cluster_id=cl,
+            )
+
+    r_ok = evaluate(cases_8, [ConstTarget("base", "ok")], [ExactScorer(), ContainsScorer()], "d", trials=2)
+    r_bad = evaluate(cases_8, [ConstTarget("cand", "no")], [ExactScorer(), ContainsScorer()], "d", trials=2)
+    comps = compare_runs(r_ok.traces, r_ok.scores, r_bad.traces, r_bad.scores)
+    assert len(comps) == 2
+    for c in comps:
+        assert math.isclose(c.p_value, 2.0 * (0.5**8))
+        assert c.p_value > 0.0
+        assert c.comparison_family_size == 2
+        assert math.isclose(c.p_value_adjusted, min(1.0, 2.0 * c.p_value))
+
+    # 3. 4 clusters all-loss -> exact cluster sign test p = 2 * 0.5^4 = 0.125 (not significant!)
+    r_cl_ok = evaluate(cases_8, [ConstTarget("base", "ok", "cl")], [ExactScorer()], "d")
+    r_cl_bad = evaluate(cases_8, [ConstTarget("cand", "no", "cl")], [ExactScorer()], "d")
+    cl_comp = compare_runs(r_cl_ok.traces, r_cl_ok.scores, r_cl_bad.traces, r_cl_bad.scores)[0]
+    assert cl_comp.n_clusters == 4
+    assert math.isclose(cl_comp.p_value, 0.125)
+
+    # 4. Conflicting cluster_ids between baseline and candidate must raise ValueError.
+    r_cl_mismatch = evaluate(cases_8, [ConstTarget("cand", "no", "other")], [ExactScorer()], "d")
+    with pytest.raises(ValueError, match="inconsistent cluster_id"):
+        compare_runs(r_cl_ok.traces, r_cl_ok.scores, r_cl_mismatch.traces, r_cl_mismatch.scores)
+
+
+def test_betting_cs_boundary_safety_and_stratified_shuffled_gate():
+    from touchstone.stats import gate_live_targets
+
+    # 1. Repeated boundary observations (-1.0 and +1.0) must NEVER collapse to zero-width (md, md)
+    for boundary_val in (-1.0, 1.0):
+        gate = BettingSequentialGate(max_regression=0.05, alpha=0.05, min_cases=10)
+        for _ in range(80):
+            gate.update(boundary_val)
+        lo, hi = gate.confidence_sequence()
+        assert lo <= boundary_val <= hi
+        assert hi - lo > 0.01
+
+        # Even if grid were numerically exhausted, Hoeffding fallback is strictly non-zero width
+        gate._grid_rejected = [True] * len(gate._grid_rejected)
+        fb_lo, fb_hi = gate.confidence_sequence()
+        assert fb_lo <= boundary_val <= fb_hi
+        assert fb_hi - fb_lo > 0.05
+
+    # 2. Sorted dataset (15 easy passes then 15 hard regressions) with stratified shuffling:
+    #    early batches see both strata and reproducibly detect FAIL.
+    cases = [
+        Case(id=f"easy-{i}", prompt="e", expected="ok", metadata={"stratum": "easy"})
+        for i in range(15)
+    ] + [
+        Case(id=f"hard-{i}", prompt="h", expected="ok", metadata={"stratum": "hard"})
+        for i in range(15)
+    ]
+
+    class StratumTarget:
+        def __init__(self, name: str, fail_hard: bool):
+            self.name = name
+            self.fail_hard = fail_hard
+
+        def generate(self, case: Case) -> Trace:
+            out = "bad" if (self.fail_hard and case.id.startswith("hard-")) else "ok"
+            return Trace(case_id=case.id, target=self.name, prompt=case.prompt, output=out, duration_ms=1.0)
+
+    verdict1, res1, _, _ = gate_live_targets(
+        cases, StratumTarget("base", False), StratumTarget("cand", True),
+        [ExactScorer()], max_regression=0.05, min_cases=10, batch_size=5, shuffle=True, seed=7,
+    )
+    verdict2, res2, _, _ = gate_live_targets(
+        cases, StratumTarget("base", False), StratumTarget("cand", True),
+        [ExactScorer()], max_regression=0.05, min_cases=10, batch_size=5, shuffle=True, seed=7,
+    )
+    assert verdict1 == "FAIL" and verdict2 == "FAIL"
+    assert res1[0].sampling_mode == "stratified_shuffled"
+    assert res1[0].seed == 7
+    assert res1[0].cases_evaluated == res2[0].cases_evaluated
+
+
+def test_ppi_matches_closed_form_reference_equations():
+    # Exact analytical verification of Angelopoulos, Duchi & Zrnic (2024) PPI++ formula
+    # on a small deterministic anchor set (n=6 < 10, non-cross-fitted exact closed form).
+    f_lab = [0.2, 0.4, 0.6, 0.8, 0.9, 0.7]
+    y_lab = [0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
+    f_unlab = [0.3, 0.5, 0.7, 0.8, 0.85, 0.95, 0.1, 0.6, 0.4, 0.9]
+
+    scores = [
+        _make_judge_score(f"lab-{i}", f, human_label=y)
+        for i, (f, y) in enumerate(zip(f_lab, y_lab))
+    ] + [
+        _make_judge_score(f"unlab-{j}", f, human_label=None)
+        for j, f in enumerate(f_unlab)
+    ]
+
+    res = ppi_calibration(scores, alpha=0.05)[0]
+
+    # Independent reference computation from textbook equations:
+    n = len(f_lab)
+    m = len(f_unlab)
+    mf = sum(f_lab) / n
+    my = sum(y_lab) / n
+    var_f = sum((x - mf) ** 2 for x in f_lab) / (n - 1)
+    cov_yf = sum((x - mf) * (y - my) for x, y in zip(f_lab, y_lab)) / (n - 1)
+    lam_ref = max(0.0, min(1.0, cov_yf / ((1.0 + n / m) * var_f)))
+    mean_u = sum(f_unlab) / m
+    rects = [y - lam_ref * f for f, y in zip(f_lab, y_lab)]
+    theta_ref = lam_ref * mean_u + sum(rects) / n
+    mr = sum(rects) / n
+    var_r = sum((r - mr) ** 2 for r in rects) / (n - 1)
+    var_u = sum((u - mean_u) ** 2 for u in f_unlab) / (m - 1)
+    se_ref = math.sqrt((lam_ref**2 * var_u) / m + var_r / n)
+
+    assert math.isclose(res.lambda_hat, lam_ref, rel_tol=1e-12)
+    assert math.isclose(res.ppi_estimate, theta_ref, rel_tol=1e-12)
+    assert math.isclose(res.se, se_ref, rel_tol=1e-12)

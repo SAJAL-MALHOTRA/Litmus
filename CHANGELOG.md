@@ -2,6 +2,16 @@
 
 All notable changes to `touchstone-eval` are documented here.
 
+## [0.5.4] - 2026-12-29
+
+### Fixed
+- **Zero-variance `p_value` consistency (`compare_runs`):** Replaced `p_value = 0.0` on zero-variance clustered/multi-trial differences with the exact two-sided cluster sign test (`mcnemar_exact_p(neg_clusters, pos_clusters)`), matching the finite-sample continuity CI.
+- **Multiple-comparison correction (`compare_runs`):** Added Holm-Bonferroni step-down `p_value_adjusted` and explicit `comparison_family_size` alongside raw `p_value` in Markdown and JSON reports.
+- **Boundary-safe confidence sequence (`BettingSequentialGate.confidence_sequence`):** Included exact `0.0`/`1.0` boundary points in the betting grid and replaced the degenerate `(md, md)` empty-grid fallback with a provably valid time-uniform Hoeffding radius.
+- **Representative case ordering (`touchstone gate`):** Added reproducible seeded shuffling (`--seed 0`, `--no-shuffle` opt-out) with stratified round-robin interleaving when `stratum` or `cluster_id` metadata is present.
+- **Cluster consistency validation (`compare_runs`):** Raises `ValueError` on conflicting or missing `cluster_id` assignments between baseline and candidate traces instead of silently overwriting.
+- **Honest labeling:** Relabeled sequential `UNCERTAIN` case counts as planning estimates (not formal power certificates) and explicitly labeled `benchmarks/RESULTS.md` as controlled simulation validation.
+
 ## [0.5.3] - 2026-12-29
 
 ### Fixed

@@ -232,9 +232,9 @@ def render_results_markdown() -> str:
     cal = _ablation_calibrated_judge()
 
     lines = [
-        "# Touchstone Reproducible Statistical Ablations",
+        "# Touchstone Simulation Validation (Controlled Synthetic Distributions)",
         "",
-        "Generated deterministically via `python benchmarks/run_ablation.py --out benchmarks/RESULTS.md` (zero live API keys).",
+        "> **Scope note:** These results validate Touchstone's statistical estimators under controlled synthetic distributions (zero live API keys). They are **simulation validation**, not an empirical benchmark on real production models. Regenerate via `python benchmarks/run_ablation.py --out benchmarks/RESULTS.md`.",
         "",
         "## 1. Naive Fixed-Threshold Gate vs. Touchstone Anytime-Valid Sequential Gate",
         "",

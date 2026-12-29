@@ -127,6 +127,14 @@ def _parser() -> argparse.ArgumentParser:
     gate_parser.add_argument("--alpha", type=float, default=0.05)
     gate_parser.add_argument("--min-cases", type=int, default=10)
     gate_parser.add_argument("--batch-size", type=int, default=None)
+    gate_parser.add_argument(
+        "--seed", type=int, default=0,
+        help="deterministic RNG seed for representative case shuffling (default: 0)",
+    )
+    gate_parser.add_argument(
+        "--no-shuffle", action="store_true",
+        help="evaluate cases in raw dataset/ID order instead of seeded shuffling",
+    )
     gate_parser.add_argument("--out", required=True, type=Path, help="Markdown report path")
     gate_parser.add_argument(
         "--html", type=Path, default=None,
@@ -335,6 +343,11 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 base_traces, base_scores = load_run_records(args.baseline_traces)
                 cand_traces, cand_scores = load_run_records(args.candidate_traces)
+                strata_map = {
+                    t.case_id: t.cluster_id
+                    for t in base_traces
+                    if t.cluster_id is not None
+                } or None
                 overall, results = gate_offline_runs(
                     base_scores,
                     cand_scores,
@@ -344,6 +357,9 @@ def main(argv: list[str] | None = None) -> int:
                     alpha=args.alpha,
                     min_cases=args.min_cases,
                     batch_size=args.batch_size or 1,
+                    shuffle=not args.no_shuffle,
+                    seed=args.seed,
+                    strata_map=strata_map,
                 )
                 base_label = args.baseline_target or sorted({s.target for s in base_scores})[0]
                 cand_label = args.candidate_target or sorted({s.target for s in cand_scores})[0]
@@ -372,6 +388,8 @@ def main(argv: list[str] | None = None) -> int:
                     min_cases=args.min_cases,
                     batch_size=args.batch_size or 5,
                     trials=args.trials,
+                    shuffle=not args.no_shuffle,
+                    seed=args.seed,
                 )
                 gate_run = Run(
                     dataset=str(args.dataset),

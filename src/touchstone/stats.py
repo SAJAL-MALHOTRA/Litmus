@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import dataclasses
 import math
+import random
 from collections import defaultdict
 from dataclasses import dataclass
 from statistics import NormalDist
@@ -185,6 +187,21 @@ def _zero_variance_se(n_clusters: int) -> float:
     return math.sqrt(2.0) / (max(1, n_clusters) + 2.0)
 
 
+def holm_adjust(p_values: Sequence[float]) -> list[float]:
+    """Holm-Bonferroni step-down adjusted p-values controlling FWER across a family."""
+    m = len(p_values)
+    if m == 0:
+        return []
+    indexed = sorted(enumerate(p_values), key=lambda pair: pair[1])
+    adjusted = [1.0] * m
+    running_max = 0.0
+    for rank, (orig_idx, p_val) in enumerate(indexed):
+        scaled = min(1.0, (m - rank) * p_val)
+        running_max = max(running_max, scaled)
+        adjusted[orig_idx] = running_max
+    return adjusted
+
+
 @dataclass(frozen=True)
 class PairedComparison:
     baseline_target: str
@@ -209,6 +226,8 @@ class PairedComparison:
     both_fail: int
     regressed_cases: tuple[str, ...]
     improved_cases: tuple[str, ...]
+    p_value_adjusted: float = 1.0
+    comparison_family_size: int = 1
     baseline_pass_power_k: float | None = None
     candidate_pass_power_k: float | None = None
     reliability_k: int | None = None
@@ -309,7 +328,19 @@ def compare_runs(
         cand_ms, cand_tok, cand_clusters = _extract_trace_stats(
             candidate_traces, cand_t, set(shared_ids)
         )
-        effective_clusters = {**base_clusters, **cand_clusters, **(cluster_map or {})}
+        if cluster_map is not None:
+            effective_clusters = dict(cluster_map)
+        else:
+            if base_clusters or cand_clusters:
+                for cid in shared_ids:
+                    b_cl = base_clusters.get(cid)
+                    c_cl = cand_clusters.get(cid)
+                    if b_cl != c_cl:
+                        raise ValueError(
+                            f"inconsistent cluster_id for case {cid!r}: "
+                            f"baseline={b_cl!r}, candidate={c_cl!r}"
+                        )
+            effective_clusters = dict(base_clusters)
 
         case_deltas: dict[str, float] = {}
         b_rates: list[float] = []
@@ -371,7 +402,21 @@ def compare_runs(
         elif se > 1e-12:
             p_value = 2.0 * (1.0 - _STD_NORMAL.cdf(abs(delta) / se))
         else:
-            p_value = 0.0 if abs(delta) > 1e-12 else 1.0
+            # Zero observed paired variance on multi-trial or clustered runs:
+            # use exact two-sided cluster sign test rather than manufacturing p=0.
+            cluster_buckets: dict[str, list[float]] = defaultdict(list)
+            for cid, d_val in case_deltas.items():
+                cl_key = effective_clusters.get(cid, cid) if effective_clusters else cid
+                cluster_buckets[cl_key].append(d_val)
+            neg_clusters = sum(
+                1 for vals in cluster_buckets.values()
+                if (sum(vals) / len(vals)) < -1e-12
+            )
+            pos_clusters = sum(
+                1 for vals in cluster_buckets.values()
+                if (sum(vals) / len(vals)) > 1e-12
+            )
+            p_value = mcnemar_exact_p(neg_clusters, pos_clusters)
 
         rel_k: int | None = None
         b_pk: float | None = None
@@ -420,7 +465,16 @@ def compare_runs(
             candidate_mean_tokens=cand_tok,
         ))
 
-    return comparisons
+    adjusted = holm_adjust([c.p_value for c in comparisons])
+    family_size = len(comparisons)
+    return [
+        dataclasses.replace(
+            comp,
+            p_value_adjusted=p_adj,
+            comparison_family_size=family_size,
+        )
+        for comp, p_adj in zip(comparisons, adjusted)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -448,6 +502,8 @@ class SequentialGateResult:
     recommended_total_cases: int | None
     regressed_cases: tuple[str, ...]
     improved_cases: tuple[str, ...]
+    sampling_mode: str = "dataset_order"
+    seed: int | None = None
 
 
 class BettingSequentialGate:
@@ -492,13 +548,17 @@ class BettingSequentialGate:
         self._max_e_pass = 1.0
         self._max_e_fail = 1.0
 
-        # Grid for anytime-valid confidence sequence inversion in x in (0, 1).
-        self._grid_m = [
-            (i + 0.5) / self._GRID_STEPS for i in range(self._GRID_STEPS)
-        ]
-        self._grid_k_plus = [1.0] * self._GRID_STEPS
-        self._grid_k_minus = [1.0] * self._GRID_STEPS
-        self._grid_rejected = [False] * self._GRID_STEPS
+        # Grid for anytime-valid confidence sequence inversion in x in [0, 1],
+        # including exact boundary endpoints 0.0 and 1.0.
+        self._grid_m = (
+            [0.0]
+            + [(i + 0.5) / self._GRID_STEPS for i in range(self._GRID_STEPS)]
+            + [1.0]
+        )
+        n_grid = len(self._grid_m)
+        self._grid_k_plus = [1.0] * n_grid
+        self._grid_k_minus = [1.0] * n_grid
+        self._grid_rejected = [False] * n_grid
 
     def _predictable_stats(self) -> tuple[float, float]:
         # Strictly predictable O(1) mean & variance from X_1 .. X_{t-1},
@@ -518,13 +578,15 @@ class BettingSequentialGate:
         if mu_hat <= m:
             return 0.0
         raw = (mu_hat - m) / (var_hat + (mu_hat - m) ** 2)
-        return min(self._TRUNC / m, max(0.0, raw))
+        cap = 100.0 if m <= 1e-12 else self._TRUNC / m
+        return min(cap, max(0.0, raw))
 
     def _bet_minus(self, m: float, mu_hat: float, var_hat: float) -> float:
         if mu_hat >= m:
             return 0.0
         raw = (m - mu_hat) / (var_hat + (m - mu_hat) ** 2)
-        return min(self._TRUNC / (1.0 - m), max(0.0, raw))
+        cap = 100.0 if (1.0 - m) <= 1e-12 else self._TRUNC / (1.0 - m)
+        return min(cap, max(0.0, raw))
 
     def update(self, delta: float) -> GateVerdict:
         """Consume one bounded paired difference delta = cand - base in [-1, 1]."""
@@ -566,16 +628,28 @@ class BettingSequentialGate:
         return 2.0 * (self._sum_x / self.t) - 1.0
 
     def confidence_sequence(self) -> tuple[float, float]:
-        """Return current anytime-valid (1 - alpha) confidence sequence [L_t, U_t] for delta."""
+        """Return current anytime-valid (1 - alpha) confidence sequence [L_t, U_t] for delta.
+
+        If numerical grid resolution ever rejects every grid point, falls back to
+        a provably valid time-uniform Hoeffding interval rather than returning a
+        degenerate zero-width point estimate.
+        """
+        if self.t == 0:
+            return -1.0, 1.0
         surviving = [
             m for m, rejected in zip(self._grid_m, self._grid_rejected) if not rejected
         ]
         if not surviving:
             md = self.mean_delta
-            return md, md
+            # Time-uniform Hoeffding fallback for bounded [-1, 1] (union bound sum 6/(pi^2 t^2) = 1)
+            radius = math.sqrt(
+                2.0 * math.log((math.pi * math.pi * self.t * self.t) / (3.0 * self.alpha))
+                / self.t
+            )
+            return max(-1.0, md - radius), min(1.0, md + radius)
         half_step = 0.5 / self._GRID_STEPS
-        low_x = max(0.0, min(surviving) - half_step)
-        high_x = min(1.0, max(surviving) + half_step)
+        low_x = 0.0 if min(surviving) == 0.0 else max(0.0, min(surviving) - half_step)
+        high_x = 1.0 if max(surviving) == 1.0 else min(1.0, max(surviving) + half_step)
         return 2.0 * low_x - 1.0, 2.0 * high_x - 1.0
 
     def verdict(self) -> GateVerdict:
@@ -638,6 +712,37 @@ class BettingSequentialGate:
         return max(self.t + 1, seq_floor, seq_est)
 
 
+def _order_indices(
+    n: int,
+    *,
+    shuffle: bool,
+    seed: int,
+    strata: Sequence[str | None] | None = None,
+) -> tuple[list[int], str]:
+    """Return reproducible evaluation order, preserving strata balance when present."""
+    if not shuffle or n <= 1:
+        return list(range(n)), "dataset_order"
+    rng = random.Random(seed)
+    if strata is not None and any(s is not None for s in strata):
+        buckets: dict[str, list[int]] = defaultdict(list)
+        for idx, s in enumerate(strata):
+            buckets[s if s is not None else "__unstratified__"].append(idx)
+        keys = sorted(buckets)
+        rng.shuffle(keys)
+        for k in keys:
+            rng.shuffle(buckets[k])
+        ordered: list[int] = []
+        max_len = max(len(buckets[k]) for k in keys)
+        for pos in range(max_len):
+            for k in keys:
+                if pos < len(buckets[k]):
+                    ordered.append(buckets[k][pos])
+        return ordered, "stratified_shuffled"
+    indices = list(range(n))
+    rng.shuffle(indices)
+    return indices, "shuffled"
+
+
 def evaluate_sequential_gate_deltas(
     case_ids: Sequence[str],
     deltas: Sequence[float],
@@ -648,6 +753,8 @@ def evaluate_sequential_gate_deltas(
     alpha: float = 0.05,
     min_cases: int = 10,
     batch_size: int = 1,
+    sampling_mode: str = "dataset_order",
+    seed: int | None = None,
 ) -> SequentialGateResult:
     """Run the anytime-valid 3-way sequential gate over a stream of paired deltas."""
     if len(case_ids) != len(deltas):
@@ -698,6 +805,8 @@ def evaluate_sequential_gate_deltas(
         recommended_total_cases=gate.recommended_cases() if verdict == "UNCERTAIN" else None,
         regressed_cases=tuple(regressed),
         improved_cases=tuple(improved),
+        sampling_mode=sampling_mode,
+        seed=seed,
     )
 
 
@@ -711,11 +820,15 @@ def gate_offline_runs(
     alpha: float = 0.05,
     min_cases: int = 10,
     batch_size: int = 1,
+    shuffle: bool = True,
+    seed: int = 0,
+    strata_map: dict[str, str] | None = None,
 ) -> tuple[GateVerdict, list[SequentialGateResult]]:
     """Run anytime-valid sequential 3-way gating on recorded baseline/candidate scores.
 
-    Applies Bonferroni correction across multiple scorers so family-wise
-    Type-I error stays <= alpha.
+    Applies Bonferroni correction across multiple scorers and reproducible seeded
+    shuffling (stratified when strata_map is supplied) so early stopping is not
+    skewed by dataset ordering.
     """
     base_t = _select_target(baseline_scores, baseline_target, "baseline")
     cand_t = _select_target(candidate_scores, candidate_target, "candidate")
@@ -746,13 +859,22 @@ def gate_offline_runs(
         b_cases = base_grouped[(component, scorer)]
         c_cases = cand_grouped[(component, scorer)]
         shared_ids = sorted(set(b_cases) & set(c_cases))
+        strata = (
+            [strata_map.get(cid) for cid in shared_ids]
+            if strata_map
+            else None
+        )
+        order, sampling_mode = _order_indices(
+            len(shared_ids), shuffle=shuffle, seed=seed, strata=strata
+        )
+        ordered_ids = [shared_ids[i] for i in order]
         deltas = [
             (sum(s.passed for s in c_cases[cid]) / len(c_cases[cid]))
             - (sum(s.passed for s in b_cases[cid]) / len(b_cases[cid]))
-            for cid in shared_ids
+            for cid in ordered_ids
         ]
         results.append(evaluate_sequential_gate_deltas(
-            shared_ids,
+            ordered_ids,
             deltas,
             scorer=scorer,
             component=component,
@@ -760,6 +882,8 @@ def gate_offline_runs(
             alpha=alpha_per_metric,
             min_cases=min_cases,
             batch_size=batch_size,
+            sampling_mode=sampling_mode,
+            seed=seed if shuffle else None,
         ))
 
     overall: GateVerdict
@@ -783,11 +907,13 @@ def gate_live_targets(
     min_cases: int = 10,
     batch_size: int = 5,
     trials: int = 1,
+    shuffle: bool = True,
+    seed: int = 0,
 ) -> tuple[GateVerdict, list[SequentialGateResult], list[Trace], list[Score]]:
     """Stream paired cases against baseline and candidate targets, stopping early on PASS/FAIL.
 
-    Literally avoids calling both models on remaining cases once every gated
-    scorer reaches statistical PASS (or any scorer proves FAIL).
+    Shuffles case order reproducibly (stratified by metadata.stratum or
+    metadata.cluster_id when present) so early batches remain representative.
     """
     if trials < 1:
         raise ValueError("trials must be at least 1")
@@ -796,8 +922,21 @@ def gate_live_targets(
     if not cases:
         raise ValueError("dataset must contain at least one case")
 
+    strata = [
+        (
+            str(c.metadata["stratum"])
+            if c.metadata.get("stratum") is not None
+            else (str(c.metadata["cluster_id"]) if c.metadata.get("cluster_id") is not None else None)
+        )
+        for c in cases
+    ]
+    order, sampling_mode = _order_indices(
+        len(cases), shuffle=shuffle, seed=seed, strata=strata
+    )
+    ordered_cases = [cases[i] for i in order]
+
     ordered = _ordered_scorers(list(scorers))
-    total = len(cases)
+    total = len(ordered_cases)
     eff_min = min(min_cases, total)
 
     # Pre-register every selected (component, scorer) upfront so mixed-component
@@ -819,7 +958,7 @@ def gate_live_targets(
     all_scores: list[Score] = []
 
     for start in range(0, total, batch_size):
-        batch = cases[start : min(total, start + batch_size)]
+        batch = ordered_cases[start : min(total, start + batch_size)]
         for case in batch:
             base_case_scores: dict[tuple[str, str], list[bool]] = defaultdict(list)
             cand_case_scores: dict[tuple[str, str], list[bool]] = defaultdict(list)
@@ -885,6 +1024,8 @@ def gate_live_targets(
             recommended_total_cases=gate.recommended_cases() if verdict == "UNCERTAIN" else None,
             regressed_cases=tuple(regressed_by_metric[(component, scorer)]),
             improved_cases=tuple(improved_by_metric[(component, scorer)]),
+            sampling_mode=sampling_mode,
+            seed=seed if shuffle else None,
         ))
 
     overall: GateVerdict
