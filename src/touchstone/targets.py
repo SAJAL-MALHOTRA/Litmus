@@ -5,11 +5,13 @@ import os
 import time
 from datetime import datetime, timezone
 from http.client import HTTPException
-from typing import Protocol
+from typing import Literal, Protocol
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from touchstone.models import Case, TargetConfig, Trace
+from pydantic import Field
+
+from touchstone.models import Case, Contract, TargetConfig, Trace
 
 
 class Target(Protocol):
@@ -94,4 +96,49 @@ class RawModelTarget:
             started_at=started,
             duration_ms=(time.perf_counter() - clock_start) * 1000,
             error=error,
+        )
+
+
+class EchoTargetConfig(Contract):
+    """Zero-network deterministic target for offline due-diligence smoke runs."""
+
+    kind: Literal["echo"] = "echo"
+    name: str = Field(min_length=1)
+    mode: Literal["expected", "prompt", "static"] = "expected"
+    static_output: str = ""
+    prefix: str = ""
+    suffix: str = ""
+    fail_every: int = Field(default=0, ge=0)
+    mismatch_output: str = "__echo_mismatch__"
+
+
+class EchoTarget:
+    """Offline deterministic target requiring no HTTP server or API credentials."""
+
+    def __init__(self, config: EchoTargetConfig):
+        self.config = config
+        self.name = config.name
+        self._seen = 0
+
+    def generate(self, case: Case) -> Trace:
+        started = datetime.now(timezone.utc)
+        self._seen += 1
+        if self.config.fail_every > 0 and self._seen % self.config.fail_every == 0:
+            output = self.config.mismatch_output
+        elif self.config.mode == "expected":
+            output = f"{self.config.prefix}{case.expected}{self.config.suffix}"
+        elif self.config.mode == "prompt":
+            output = f"{self.config.prefix}{case.prompt}{self.config.suffix}"
+        else:
+            output = f"{self.config.prefix}{self.config.static_output}{self.config.suffix}"
+        return Trace(
+            case_id=case.id,
+            target=self.name,
+            target_kind="echo",
+            components=["generation"],
+            prompt=case.prompt,
+            output=output,
+            started_at=started,
+            duration_ms=0.0,
+            component_durations_ms={"generation": 0.0},
         )

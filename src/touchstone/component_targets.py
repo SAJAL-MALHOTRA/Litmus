@@ -18,7 +18,7 @@ from touchstone.protocol_targets import (
     McpTargetConfig,
     McpToolTarget,
 )
-from touchstone.targets import RawModelTarget, Target
+from touchstone.targets import EchoTarget, EchoTargetConfig, RawModelTarget, Target
 
 
 class HttpRetrievalConfig(Contract):
@@ -280,6 +280,8 @@ def build_target(config_data: dict[str, Any]) -> Target:
     kind = config_data.get("kind", "raw")
     if kind == "raw":
         return RawModelTarget(TargetConfig.model_validate(config_data))
+    if kind == "echo":
+        return EchoTarget(EchoTargetConfig.model_validate(config_data))
     if kind == "retrieval":
         config = HttpRetrievalConfig.model_validate(config_data)
         return HttpRetrievalTarget(config, name=config.name)

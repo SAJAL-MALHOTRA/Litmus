@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to `touchstone-eval` are documented here.
+
+## [0.5.1] - 2026-12-29
+
+### Added
+- **MIT `LICENSE`** and package URL metadata in `pyproject.toml`.
+- **Offline `echo` target (`kind: "echo"`)** with optional deterministic fault simulation (`fail_every`) plus `examples/echo-baseline.json` and `examples/echo-candidate.json` for zero-network due-diligence smoke tests.
+- **`schema_version: "1.0"`** across all structured CLI JSON outputs (`compare`, `gate`, `metamorphic`, `mcp-snapshot`, `mcp-diff`).
+- **Governance & adoption docs:** `CONTEXT.md` (Stability Matrix + explicit known limits), `docs/adr/0001`–`0004`, `docs/ADOPTION.md` (staged rollout playbook), and `examples/ci_adapter.py` (phase-enforced scope allowlist wrapper).
+
+## [0.5.0] - 2026-12-29
+
+### Added
+- **Multi-trial reliability engine:** `--trials N`, `--concurrency M`, thread-safe trial-aware SQLite cache keys, OpenAI `usage` token accounting, and exact combinatorial unbiased `pass@k` and `pass^k`.
+- **Paired regression comparison (`touchstone compare`):** Cluster-robust paired SEs, exact two-sided McNemar's test, 80%-power MDE, `Pass -> Fail` case flip tracking, operational token/latency deltas, and `--html` offline trajectory diff & axial-coding failure tagger.
+- **Calibrated LLM-as-a-Judge (`calibration.py`):** `PPI++` bias-corrected estimates (with optimal `lambda_hat` and effective sample multiplier) and `Rogan-Gladen` binary calibration with joint bootstrap CIs and automatic refusal when `TPR + TNR <= 1`.
+- **Anytime-valid 3-way sequential CI gate (`touchstone gate`):** Predictable Empirical-Bernstein betting supermartingales with Bonferroni correction (`exit 0=PASS`, `1=FAIL`, `3=UNCERTAIN` + power-analysis sample recommendation), supporting both live early-stopping and offline JSONL gating.
+- **Metamorphic testing & MCP drift:** `touchstone metamorphic` (paraphrase, RAG distractor/reorder, typed-effect non-interference) and `touchstone mcp-snapshot` / `touchstone mcp-diff` (`tools/list` schema & silent description hash-diffing).
+- **Reproducible ablation suite:** `benchmarks/run_ablation.py`, `benchmarks/RESULTS.md`, and `examples/workflows/touchstone-gate.yml`.
+
+## [0.4.0] - 2026-12-27
+
+- SQLite trace cache (`--cache`), offline `touchstone replay`, `touchstone.scorers` entry-point plugin discovery, minimal Streamable HTTP MCP and A2A targets, and FindingDory offline frame-match proxy scorers.
+
+## [0.3.0] - 2026-12-27
+
+- Optional OpenAI-compatible `llm-judge` scorer (enforced after deterministic scorers) and descriptive judge calibration metrics (MAE, mean bias, Brier score).
+
+## [0.2.0] - 2026-12-27
+
+- HTTP retrieval, RAG, and agent target contracts plus retrieval (`recall@k`, `precision@k`, `mrr`) and agent (`task-success`, `tool-validity`, `step-efficiency`, `loop-detection`) scorers.
+
+## [0.1.0] - 2026-12-27
+
+- Initial trace-first evaluation runner with strict Pydantic contracts, JSONL/SQLite persistence, Markdown reporting, and deterministic generation scorers (`exact`, `contains`, `regex`).

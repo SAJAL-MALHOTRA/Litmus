@@ -288,7 +288,13 @@ def main(argv: list[str] | None = None) -> int:
             md = render_comparison_markdown(comparisons)
             write_text_report(md, args.out)
             args.out.with_suffix(".json").write_text(
-                json.dumps([dataclasses.asdict(c) for c in comparisons], indent=2),
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "comparisons": [dataclasses.asdict(c) for c in comparisons],
+                    },
+                    indent=2,
+                ),
                 encoding="utf-8",
             )
             print(f"Comparison report: {args.out}")
@@ -391,6 +397,7 @@ def main(argv: list[str] | None = None) -> int:
             args.out.with_suffix(".json").write_text(
                 json.dumps(
                     {
+                        "schema_version": "1.0",
                         "verdict": overall,
                         "results": [dataclasses.asdict(r) for r in results],
                     },
@@ -431,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
             args.out.with_suffix(".json").write_text(
                 json.dumps(
                     {
+                        "schema_version": "1.0",
                         "summaries": [dataclasses.asdict(s) for s in summaries],
                         "results": [dataclasses.asdict(r) for r in results],
                     },
@@ -465,7 +473,13 @@ def main(argv: list[str] | None = None) -> int:
             )
             write_text_report(md, args.out)
             args.out.with_suffix(".json").write_text(
-                json.dumps([dataclasses.asdict(d) for d in drifts], indent=2),
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "drifts": [dataclasses.asdict(d) for d in drifts],
+                    },
+                    indent=2,
+                ),
                 encoding="utf-8",
             )
             print(f"MCP drift report ({len(drifts)} drift(s)): {args.out}")

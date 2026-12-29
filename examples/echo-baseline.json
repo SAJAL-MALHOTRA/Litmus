@@ -1,0 +1,5 @@
+{
+  "kind": "echo",
+  "name": "echo-baseline",
+  "mode": "expected"
+}

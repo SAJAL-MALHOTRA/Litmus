@@ -20,12 +20,29 @@ Traditional software tests assume determinism (`2 + 2 = 4`). Most AI eval tools 
 
 ## Install
 
-Requires Python 3.10 or later.
+Requires Python 3.10 or later (MIT licensed; `pydantic` is the only runtime dependency).
 
 ```shell
 python -m pip install -e ".[test]"
 pytest
 ```
+
+### 5-second offline smoke test (zero network or API keys)
+
+```shell
+touchstone gate \
+  --dataset examples/cases.jsonl \
+  --baseline examples/echo-baseline.json \
+  --candidate examples/echo-candidate.json \
+  --scorers exact --max-regression 0.05 --min-cases 10 --batch-size 5 \
+  --out results/smoke-gate.md --html results/smoke-diff.html
+```
+
+### Governance, Stability Matrix & Staged Rollout
+
+* **[CONTEXT.md](CONTEXT.md)** — Supported core vs. experimental/partial paths and explicit known limits.
+* **[docs/ADOPTION.md](docs/ADOPTION.md)** — Staged enterprise rollout playbook (Due Diligence → Pilot → Shadow → Advisory → Blocking) + [examples/ci_adapter.py](examples/ci_adapter.py) allowlist wrapper.
+* **[docs/adr/](docs/adr/)** — Architecture Decision Records (`0001`–`0004`) and **[CHANGELOG.md](CHANGELOG.md)**.
 
 ## Dataset
 
